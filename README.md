@@ -1,0 +1,73 @@
+![Moonii, vos histoires sur votre boîte à histoires](docs/banniere.png)
+
+# Moonii
+
+Application Mac pour créer des packs d'histoires, à partir de podcasts ou de vos MP3, et les copier sur une Flam ou une Lunii.
+
+**macOS 26 ou plus récent · français · licence GPL v3**
+
+> [!WARNING]
+> Moonii est un projet jeune. Avant le premier essai, copiez tout le contenu de votre boîte sur votre Mac, fichiers cachés compris (⌘⇧. dans le Finder).
+
+## Ce que fait Moonii
+
+- **Podcasts** : collez un lien Apple Podcasts ou un flux RSS, choisissez les épisodes, leur ordre et leur titre.
+- **MP3** : déposez vos fichiers ou un dossier, écoutez-les, regroupez-les en blocs.
+- **Annonces vocales** : voix du Mac, texte lu différent du titre, ou votre propre voix au micro.
+- **Audiothèque** : tous vos packs au même endroit, à modifier, essayer ou copier quand vous voulez.
+- **Simulateur** : parcourez un pack avec les mêmes boutons que la boîte, avant de le copier.
+- **Gestion de la boîte** : ordre, masquage, mode nuit, suppression, copie d'une histoire vers le Mac.
+- **Suivi** : étapes, débit, temps écoulé et restant pour chaque création et chaque transfert, avec pause et annulation.
+
+## Boîtes prises en charge
+
+| Boîte | État |
+| --- | --- |
+| Flam | Firmware 2 pour les histoires au format Lunii |
+| Lunii v3 | Oui |
+| Lunii v1 et v2 | Oui |
+
+Vos retours d'essai sont les bienvenus dans les [issues](../../issues). Ne joignez jamais les fichiers `.md` ou `.mdf` de votre boîte : ils contiennent ses clés.
+
+## Installer
+
+1. Téléchargez le fichier `.dmg` depuis la page [Releases](../../releases).
+2. Ouvrez-le et glissez Moonii dans Applications.
+3. Si macOS bloque le premier lancement : Réglages Système, Confidentialité et sécurité, puis « Ouvrir quand même ».
+
+## Formats
+
+- **Import** : packs STUdio (`.zip`, `.7z`), `.plain.pk`, `.v2.pk`, sauvegardes de Flam, et sauvegardes de Lunii v3 sur leur boîte d'origine.
+- **Modification et simulateur** : packs STUdio.
+- **Audio** : MP3 mono, de 48 à 128 kbit/s au choix.
+
+## Comment votre boîte est protégée
+
+- Une histoire est copiée dans un dossier provisoire, vérifiée, puis mise en place d'un coup. Une annulation ou un câble débranché ne laisse pas d'histoire incomplète dans le menu.
+- La liste des histoires est sauvegardée sur le Mac à chaque branchement et avant chaque copie.
+- Si cette liste est absente ou abîmée, Moonii refuse d'écrire.
+
+## Compiler
+
+Il faut macOS 26 et Xcode 26. Rien d'autre à installer.
+
+1. Ouvrez `Moonii.xcodeproj`.
+2. Dans l'onglet Signing & Capabilities, choisissez votre équipe si Xcode le demande.
+3. Lancez avec ⌘R.
+
+`creer-dmg.command` fabrique le fichier d'installation. Les tests du moteur se lancent avec `swift test` dans `Packages/MooniiCore`.
+
+| Dossier | Contenu |
+| --- | --- |
+| `Moonii` | Interface SwiftUI et services macOS (image, son, voix) |
+| `Packages/MooniiCore` | Moteur sans interface : boîtes, formats, podcasts, progression, et ses tests |
+
+## Origine et licences
+
+Moonii est distribué sous [licence GPL v3](LICENSE). Il s'appuie sur :
+
+- [Lunii.QT](https://github.com/o-daneel/Lunii.QT) (GPL v3) : pilotes Flam et Lunii, formats de packs, portés en Swift.
+- [lunii-podcast-pack](https://github.com/ptiyannou/lunii-podcast-pack), © 2026 ptiyannou ([licence MIT](LICENSES/lunii-podcast-pack.txt)) : création des packs.
+- [LAME](https://lame.sourceforge.io) ([LGPL](Packages/MooniiCore/Sources/CLame/COPYING)) : encodage et décodage MP3.
+
+Projet indépendant, sans lien avec Lunii. Lunii et Flam sont des marques de leur propriétaire. Moonii ne fournit aucune histoire : les packs créés à partir de contenus protégés sont réservés à votre usage personnel.
