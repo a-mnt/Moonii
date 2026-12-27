@@ -34,6 +34,7 @@ struct RootView: View {
         .background(WindowButtons())
         .ignoresSafeArea()
         .task { model.scan() }
+        .task { await Updater.shared.checkAtLaunch() }
         .sheet(item: $model.choosingPack) { box in PackPicker(box: box).environment(model) }
         .sheet(item: $model.trying) { pack in TryView(pack: pack).environment(model) }
         .sheet(item: $model.renaming) { item in RenameView(item: item).environment(model) }
@@ -42,7 +43,7 @@ struct RootView: View {
                presenting: model.notice) { notice in
             if let action = notice.action {
                 if let other = notice.other { Button(other.label) { later(other.run) } }
-                Button(action.label, role: .destructive) { later(action.run) }
+                Button(action.label, role: notice.destructive ? .destructive : nil) { later(action.run) }
                 Button(notice.dismiss, role: .cancel) {}
             } else {
                 Button("OK", role: .cancel) {}
@@ -78,6 +79,16 @@ struct Sidebar: View {
             Spacer(minLength: 0)
             row("Paramètres", "gearshape", .settings)
             VStack(spacing: 8) {
+                if let release = Updater.shared.available {
+                    Button { Updater.shared.show(release) } label: {
+                        Label("Moonii \(release.version) est disponible", systemImage: "arrow.down.circle.fill")
+                            .fontWeight(.semibold).lineLimit(1)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Palette.lamp, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
                 if let job = model.creations.running, model.route != .creations { MiniProgress(job: job, label: "Création", route: .creations) }
                 if let job = model.queue.running, model.route != .transfers { MiniProgress(job: job, label: "Transfert", route: .transfers) }
             }

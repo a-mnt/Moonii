@@ -1,5 +1,9 @@
 # Nouveautés
 
+## 0.2.1
+
+- Vérification des mises à jour, une fois par jour au lancement ou depuis le menu Moonii.
+
 ## 0.2.0
 
 - Lunii v1, v2 et v3 : copie et gestion des histoires.

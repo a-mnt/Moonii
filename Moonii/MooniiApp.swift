@@ -19,6 +19,9 @@ struct MooniiApp: App {
             CommandGroup(replacing: .appSettings) {
                 Button("Paramètres…") { model.route = .settings }.keyboardShortcut(",")
             }
+            CommandGroup(after: .appInfo) {
+                Button("Rechercher les mises à jour…") { Task { await Updater.shared.check() } }.disabled(Updater.shared.checking)
+            }
             CommandGroup(replacing: .newItem) {
                 Button("Importer un pack…") { model.choosingPack = model.selectedBox }
                     .keyboardShortcut("i")

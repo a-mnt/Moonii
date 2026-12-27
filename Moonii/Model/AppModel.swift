@@ -43,6 +43,8 @@ struct Notice: Identifiable {
     var other: (label: String, run: () -> Void)?
     /// Bouton qui referme sans rien faire.
     var dismiss = "Annuler"
+    /// L'action efface ou remplace quelque chose.
+    var destructive = true
 }
 
 struct Renaming: Identifiable {

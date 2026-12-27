@@ -35,6 +35,8 @@ Vos retours d'essai sont les bienvenus dans les [issues](../../issues). Ne joign
 2. Ouvrez-le et glissez Moonii dans Applications.
 3. Si macOS bloque le premier lancement : Réglages Système, Confidentialité et sécurité, puis « Ouvrir quand même ».
 
+Moonii vérifie une fois par jour si une nouvelle version est publiée ici, et vous propose d'ouvrir la page de téléchargement. Ce contrôle se désactive dans les Paramètres.
+
 ## Formats
 
 - **Import** : packs STUdio (`.zip`, `.7z`), `.plain.pk`, `.v2.pk`, sauvegardes de Flam, et sauvegardes de Lunii v3 sur leur boîte d'origine.

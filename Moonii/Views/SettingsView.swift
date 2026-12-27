@@ -41,6 +41,7 @@ struct SettingsView: View {
 
     var body: some View {
         @Bindable var model = model
+        @Bindable var updater = Updater.shared
         ScrollView {
         VStack(alignment: .leading, spacing: 14) {
             PageHeader(title: "Paramètres", subtitle: version, symbol: "gearshape") { EmptyView() }
@@ -75,6 +76,16 @@ struct SettingsView: View {
                         .pickerStyle(.segmented).labelsHidden()
                     Text("S'applique à toutes les pages de Moonii.").foregroundStyle(Palette.muted)
                 }
+            }
+            panel("Mises à jour") {
+                HStack {
+                    Toggle("Vérifier chaque jour au lancement", isOn: $updater.automatic).toggleStyle(.checkbox)
+                    Spacer()
+                    Button(updater.checking ? "Vérification…" : "Vérifier maintenant") { Task { await updater.check() } }
+                        .buttonStyle(SoftButton()).disabled(updater.checking)
+                }
+                Text("Moonii demande seulement à GitHub le numéro de la dernière version. Vous choisissez ensuite de la télécharger ou non.")
+                    .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }

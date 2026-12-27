@@ -133,6 +133,19 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(title("Le loup.zip"), "Le loup")
     }
 
+    func testAppRelease() throws {
+        func release(_ tag: String, _ page: String = "https://github.com/a-mnt/Moonii/releases/tag/x") throws -> AppRelease {
+            try AppRelease.read(JSONSerialization.data(withJSONObject: ["tag_name": tag, "html_url": page, "body": " Notes \n"]), repository: "a-mnt/Moonii")
+        }
+        XCTAssertEqual(try release("v0.3.0").version, "0.3.0")
+        XCTAssertEqual(try release("v0.3.0").notes, "Notes")
+        XCTAssertTrue(try release("v0.10").isNewer(than: "0.9.5"))
+        XCTAssertFalse(try release("v0.2.1").isNewer(than: "0.2.1"))
+        XCTAssertFalse(try release("0.2").isNewer(than: "0.2.0"))
+        XCTAssertThrowsError(try release("bientôt"))
+        XCTAssertThrowsError(try release("v9", "https://exemple.fr/a-mnt/Moonii/releases/tag/x"))
+    }
+
     func testDetectPrefix() {
         let one = TitlePrefix.detect([["Chapitre 1 : Le phare", "Chapitre 2"], ["Chapitre 3 : La mer"]])
         XCTAssertEqual(one?.prefix, TitlePrefix(word: "Chapitre", restarts: false))
