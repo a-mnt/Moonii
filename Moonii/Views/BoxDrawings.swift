@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Dessin de la page Transferts : la boîte qui reçoit le pack est devant et en jaune, l'autre derrière et en clair.
+/// Dessin de la page Transferts : la boîte qui reçoit le pack est devant, l'autre derrière.
 /// Le halo s'éclaire avec la progression.
 struct BoxesView: View {
     let glow: Double
@@ -10,17 +10,37 @@ struct BoxesView: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Halo(glow: glow)
+            Halo(glow: glow, center: Palette.ink.opacity(0.45))
             if lunii {
-                FlamDrawing(cover: nil, lit: false).rotationEffect(.degrees(8)).offset(x: 186, y: 4)
-                LuniiDrawing(lit: true).offset(x: 40, y: 56)
+                FlamDrawing(height: 160, cover: nil).rotationEffect(.degrees(8)).offset(x: 184, y: 2)
+                BoxImage(lunii: true).frame(width: 212, height: 120).offset(x: 14, y: 56)
             } else {
-            LuniiDrawing(lit: false).rotationEffect(.degrees(-8)).offset(x: 6, y: 48)
-            FlamDrawing(cover: cover, lit: true).offset(x: 172, y: 8)
+                BoxImage(lunii: true).frame(width: 186, height: 105).rotationEffect(.degrees(-8)).offset(x: 0, y: 56)
+                FlamDrawing(height: 168, cover: cover).offset(x: 182, y: 6)
             }
         }
         .frame(width: 300, height: 180, alignment: .topLeading)
         .accessibilityHidden(true)
+    }
+}
+
+/// La Flam, avec la pochette du pack à la place de l'image de son écran.
+private struct FlamDrawing: View {
+    let height: CGFloat
+    let cover: NSImage?
+    private var width: CGFloat { height * 0.69 }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            BoxImage(lunii: false).frame(width: width, height: height)
+            if let cover {
+                Image(nsImage: cover).resizable().aspectRatio(contentMode: .fill)
+                    .frame(width: width * 0.673, height: height * 0.353)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .offset(x: width * 0.167, y: height * 0.103)
+            }
+        }
+        .frame(width: width, height: height, alignment: .topLeading)
     }
 }
 
@@ -68,10 +88,11 @@ struct MakingView: View {
 /// Halo derrière un dessin, plus clair à mesure que le travail avance.
 private struct Halo: View {
     let glow: Double
+    var center = Palette.ground
     var body: some View {
         ZStack(alignment: .topLeading) {
             disc(165, 90, 128, Palette.strong)
-            disc(165, 90, 98, Palette.ground)
+            disc(165, 90, 98, center)
         }
         .opacity(0.25 + 0.75 * glow)
     }
@@ -113,40 +134,5 @@ private struct Shell: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(rim, lineWidth: 2.5)
                 .frame(width: width - 14, height: height - 14).offset(x: 7, y: 7)
         }
-    }
-}
-
-private struct FlamDrawing: View {
-    let cover: NSImage?
-    let lit: Bool
-    private var edge: Color { Color(hex: lit ? 0xB87F00 : 0x8FBAB7) }
-
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            Shell(width: 116, height: 158, color: lit ? Palette.lamp : Palette.pale, edge: edge, rim: Color.white.opacity(lit ? 0.45 : 1))
-            Picture(cover: cover, width: 84, height: 66).offset(x: 16, y: 18)
-            disc(58, 120, 24, edge)
-            disc(58, 117, 24, .white)
-            disc(58, 117, 11, Palette.ground)
-        }
-        .frame(width: 116, height: 165, alignment: .topLeading)
-    }
-}
-
-private struct LuniiDrawing: View {
-    let lit: Bool
-    var body: some View {
-        ZStack(alignment: .topLeading) {
-            Shell(width: 170, height: 100, color: lit ? Palette.lamp : Palette.pale, edge: Color(hex: lit ? 0xB87F00 : 0x8FBAB7),
-                  rim: Color.white.opacity(lit ? 0.45 : 1))
-            disc(56, 53, 31, Palette.panel)
-            disc(56, 50, 31, Palette.ground)
-            disc(56, 50, 15, .white)
-            disc(133, 34, 12, lit ? .white : Palette.lamp)
-            ForEach(0..<6, id: \.self) { i in
-                disc(122 + CGFloat(i % 3) * 11, 62 + CGFloat(i / 3) * 11, 2.6, Palette.ground)
-            }
-        }
-        .frame(width: 170, height: 107, alignment: .topLeading)
     }
 }

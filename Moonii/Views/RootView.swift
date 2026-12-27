@@ -118,7 +118,7 @@ struct Sidebar: View {
         let selected = model.route == route
         return Button { model.route = route } label: {
             HStack(spacing: 10) {
-                Glyph(name: symbol).foregroundStyle(selected ? Palette.lamp : Palette.ground)
+                Glyph(name: symbol, size: Glyph.isBox(symbol) ? 30 : 20).foregroundStyle(selected ? Palette.lamp : Palette.ground)
                 Text(title).fontWeight(selected ? .semibold : .regular)
                 Spacer(minLength: 0)
                 if let count {
@@ -177,8 +177,8 @@ struct WelcomeView: View {
     var body: some View {
         VStack(spacing: 22) {
             HStack(spacing: 14) {
-                Glyph(name: "flam", size: 92)
-                Glyph(name: "lunii", size: 92)
+                Glyph(name: "flam", size: 130)
+                Glyph(name: "lunii", size: 160)
                 Image(systemName: "cable.connector").font(.ui(40))
             }
             .foregroundStyle(Palette.ground)

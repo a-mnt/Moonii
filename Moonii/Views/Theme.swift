@@ -88,10 +88,10 @@ struct PageHeader<Actions: View>: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Glyph(name: symbol, size: 26)
+            Glyph(name: symbol, size: Glyph.isBox(symbol) ? 38 : 26)
                 .foregroundStyle(Palette.ink)
                 .frame(width: 44, height: 44)
-                .background(Palette.lamp, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(Glyph.isBox(symbol) ? Palette.soft : Palette.lamp, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.ui(20, .bold)).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)

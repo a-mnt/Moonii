@@ -1,5 +1,9 @@
 # Nouveautés
 
+## 0.2.2
+
+- Nouvelles illustrations de la Flam et de la Lunii dans toute l'application.
+
 ## 0.2.1
 
 - Vérification des mises à jour, une fois par jour au lancement ou depuis le menu Moonii.
