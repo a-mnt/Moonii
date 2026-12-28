@@ -16,6 +16,10 @@ public struct PodcastEpisode: Codable, Identifiable, Equatable, Sendable {
     /// Annonce personnalisée choisie dans la page de création.
     public private(set) var announcement: Announcement?
 
+    public init(id: String, title: String, url: URL, duration: TimeInterval?, bytes: Int?, announcement: Announcement? = nil) {
+        self.id = id; self.title = title; self.url = url; self.duration = duration; self.bytes = bytes; self.announcement = announcement
+    }
+
     public func titled(_ title: String, announcement: Announcement? = nil) -> PodcastEpisode {
         PodcastEpisode(id: id, title: title, url: url, duration: duration, bytes: bytes, announcement: announcement)
     }
@@ -27,6 +31,10 @@ public struct Podcast: Codable, Equatable, Sendable {
     /// Du plus ancien au plus récent.
     public let episodes: [PodcastEpisode]
     public let feed: URL
+
+    public init(title: String, coverURL: URL?, episodes: [PodcastEpisode], feed: URL) {
+        self.title = title; self.coverURL = coverURL; self.episodes = episodes; self.feed = feed
+    }
 }
 
 public enum PodcastFeed {
@@ -158,23 +166,64 @@ public enum PodcastFeed {
 }
 
 /// Téléchargement bloquant avec progression, pause et annulation.
-public final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+/// Ce qui est reçu est gardé à côté, en « .part » : après une coupure, il reprend où il s'était arrêté si le site le permet.
+public final class Downloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    /// Coupure passagère : cela vaut la peine de réessayer.
+    private struct Broken: Error { let reason: String }
+
     private let done = DispatchSemaphore(value: 0)
-    private let target: URL
+    private let part: URL, tag: URL
     private let progress: (Int, Int) -> Void
+    private var offset: Int
+    private var total = 0
+    private var file: FileHandle?
     private var failure: Error?
 
-    private init(target: URL, progress: @escaping (Int, Int) -> Void) { self.target = target; self.progress = progress }
+    private init(part: URL, tag: URL, offset: Int, progress: @escaping (Int, Int) -> Void) {
+        self.part = part; self.tag = tag; self.offset = offset; self.progress = progress
+    }
 
     /// `progress` reçoit les octets reçus et la taille totale (0 si elle est inconnue).
-    public static func fetch(_ url: URL, to target: URL, control: TransferControl, progress: @escaping (Int, Int) -> Void) throws {
-        try control.checkpoint()
-        let worker = Downloader(target: target, progress: progress)
+    public static func fetch(_ url: URL, to target: URL, control: TransferControl, waits: [TimeInterval] = [1, 3, 8],
+                             progress: @escaping (Int, Int) -> Void) throws {
+        let part = target.appendingPathExtension("part"), tag = target.appendingPathExtension("part-tag")
+        var waits = waits[...]
+        while true {
+            try control.checkpoint()
+            do {
+                try attempt(url, part, tag, control, progress)
+                try? FileManager.default.removeItem(at: tag)
+                try? FileManager.default.removeItem(at: target)
+                return try FileManager.default.moveItem(at: part, to: target)
+            } catch let broken as Broken {
+                guard let wait = waits.popFirst() else {
+                    throw MooniiError("Téléchargement interrompu : \(broken.reason) Réessayez : il reprendra où il s'est arrêté.")
+                }
+                let until = Date().addingTimeInterval(wait)
+                while Date() < until { try control.checkpoint(); Thread.sleep(forTimeInterval: 0.1) }
+            }
+        }
+    }
+
+    private static func attempt(_ url: URL, _ part: URL, _ tag: URL, _ control: TransferControl, _ progress: @escaping (Int, Int) -> Void) throws {
+        let size = ((try? FileManager.default.attributesOfItem(atPath: part.path))?[.size] as? NSNumber)?.intValue ?? 0
+        var request = URLRequest(url: url)
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        var offset = 0
+        // La marque prouve que le fichier du site n'a pas changé entre-temps. Sans elle, on recommence du début.
+        if size > 0, let mark = try? String(contentsOf: tag, encoding: .utf8), !mark.isEmpty {
+            offset = size
+            request.setValue("bytes=\(size)-", forHTTPHeaderField: "Range")
+            request.setValue(mark, forHTTPHeaderField: "If-Range")
+        }
+        let worker = Downloader(part: part, tag: tag, offset: offset, progress: progress)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 60
-        let session = URLSession(configuration: configuration, delegate: worker, delegateQueue: nil)
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        let session = URLSession(configuration: configuration, delegate: worker, delegateQueue: queue)
         defer { session.finishTasksAndInvalidate() }
-        let task = session.downloadTask(with: url)
+        let task = session.dataTask(with: request)
         task.resume()
         var suspended = false
         while worker.done.wait(timeout: .now() + 0.2) == .timedOut {
@@ -187,22 +236,63 @@ public final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         if let failure = worker.failure { throw failure }
     }
 
-    public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-                           totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        progress(Int(totalBytesWritten), max(0, Int(totalBytesExpectedToWrite)))
-    }
-    public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                           completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         do {
-            if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                throw MooniiError("Le site du podcast a répondu par une erreur (\(http.statusCode)).")
+            let http = response as? HTTPURLResponse, status = http?.statusCode ?? 200
+            switch status {
+            case 206:
+                guard let range = http?.value(forHTTPHeaderField: "Content-Range"), range.hasPrefix("bytes \(offset)-") else {
+                    restart()
+                    throw Broken(reason: "le site n'a pas su reprendre le fichier.")
+                }
+            case 200..<300: offset = 0
+            case 416:
+                restart()
+                throw Broken(reason: "le site n'a pas su reprendre le fichier.")
+            case 408, 429, 500...: throw Broken(reason: "le site du podcast a répondu par une erreur (\(status)).")
+            default: throw MooniiError("Le site du podcast a répondu par une erreur (\(status)).")
             }
-            try? FileManager.default.removeItem(at: target)
-            try FileManager.default.moveItem(at: location, to: target)
-        } catch { failure = error }
+            if offset == 0 {
+                FileManager.default.createFile(atPath: part.path, contents: nil)
+                let strong = http?.value(forHTTPHeaderField: "ETag").flatMap { $0.hasPrefix("W/") ? nil : $0 }
+                let mark = http?.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased() == "none" ? nil
+                    : strong ?? http?.value(forHTTPHeaderField: "Last-Modified")
+                try Data((mark ?? "").utf8).write(to: tag)
+            }
+            total = response.expectedContentLength > 0 ? offset + Int(response.expectedContentLength) : 0
+            file = try FileHandle(forWritingTo: part)
+            try file?.seek(toOffset: UInt64(offset))
+            completionHandler(.allow)
+        } catch {
+            failure = error
+            completionHandler(.cancel)
+        }
+    }
+    private func restart() {
+        try? FileManager.default.removeItem(at: part)
+        try? FileManager.default.removeItem(at: tag)
+    }
+
+    public func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard failure == nil else { return }
+        do {
+            try file?.write(contentsOf: data)
+            offset += data.count
+            progress(offset, total)
+        } catch {
+            failure = error
+            dataTask.cancel()
+        }
     }
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error, failure == nil {
-            failure = MooniiError("Téléchargement interrompu : \(error.localizedDescription)")
+        try? file?.close()
+        if failure == nil {
+            if let error {
+                failure = Broken(reason: error.localizedDescription.trimmingCharacters(in: CharacterSet(charactersIn: ". ")) + ".")
+            } else if total > 0, offset < total {
+                failure = Broken(reason: "le fichier reçu est incomplet.")
+            }
         }
         done.signal()
     }

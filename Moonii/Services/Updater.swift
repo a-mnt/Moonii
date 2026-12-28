@@ -1,3 +1,4 @@
+#if canImport(AppKit)
 import AppKit
 import MooniiCore
 import Observation
@@ -64,3 +65,4 @@ final class Updater {
         return release
     }
 }
+#endif

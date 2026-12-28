@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import MooniiCore
 import Observation
 
@@ -34,6 +34,8 @@ final class TransferQueue {
     func add(_ job: TransferJob) {
         Alerts.prepare()
         jobs.append(job)
+        // Les pages gardées pèsent leur poids : seules celles des derniers packs réussis restent.
+        for old in jobs.filter({ $0.state == .done }).dropLast(10) { old.draft = nil }
         startNext()
         save()
     }
@@ -41,7 +43,6 @@ final class TransferQueue {
     private var file: String { kind == .creation ? "creations" : "transferts" }
     private func save() { Storage.save(jobs.suffix(60).map(\.saved), file) }
     func restore() { jobs = (Storage.load([TransferJob.Saved].self, file) ?? []).map(TransferJob.init) }
-    func clearFinished() { jobs.removeAll { $0.state != .waiting && $0.state != .running }; save() }
 
     func remove(_ job: TransferJob) {
         guard job.state != .running else { return }
@@ -63,6 +64,7 @@ final class TransferQueue {
         var wanted: (serial: String, model: String)?
         if case .box(let serial, let model) = job.target { wanted = (serial, model) }
         if case .story(let serial, _) = job.source { wanted = (serial, "boîte") }
+        if case .box(let serial, _) = job.source { wanted = (serial, "boîte") }
         if let wanted {
             device = app.device(serial: wanted.serial)
             guard device != nil else {
@@ -73,18 +75,21 @@ final class TransferQueue {
         }
         job.prepareRun()
         job.state = .running
+        #if !canImport(AppKit)
+        Awake.begin()
+        #endif
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: kind == .creation ? "Création d'un pack" : "Transfert vers la boîte à histoires")
         let worker = JobWorker(title: job.title, source: job.source, target: job.target, cover: job.cover, menu: job.menu, voice: job.voice,
                                replacing: job.replacing, builtPack: job.builtPack, duration: job.expectedDuration, kbps: job.quality.kbps, blocks: job.blocks, extras: job.extras, pace: job.pace, device: device,
-                               known: app.known(job),
+                               known: app.known(job), stored: app.stored(job),
                                monitor: job.monitor, control: job.control)
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("Moonii-" + job.id.uuidString)
         DispatchQueue.global(qos: .userInitiated).async {
-            var built: URL?
-            let result = Result { try worker.run(work: work, built: { built = $0 }) }
+            var built: [URL] = []
+            let result = Result { try worker.run(work: work, built: { built.append($0) }) }
             try? FileManager.default.removeItem(at: work)
-            let pack = built
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.complete(job, result, pack: pack) } }
+            let packs = built
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.complete(job, result, packs: packs) } }
         }
     }
 
@@ -95,15 +100,22 @@ final class TransferQueue {
         return job.source.origin
     }
 
-    private func complete(_ job: TransferJob, _ result: Result<JobOutcome, Error>, pack: URL?) {
+    private func complete(_ job: TransferJob, _ result: Result<JobOutcome, Error>, packs: [URL]) {
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
-        if let pack {
+        #if !canImport(AppKit)
+        Awake.end()
+        #endif
+        if case .box(let serial, _) = job.source {
+            // Même interrompue, une sauvegarde garde ce qui est déjà copié.
+            app?.fileBackup(packs, serial: serial, isFlam: !job.title.contains("Lunii"))
+        } else if let pack = packs.last {
             // Le pack reste sur le Mac : il pourra être recopié depuis l'audiothèque.
             job.builtPack = pack
             let id = PackBuilder.storyID(title: job.title)
             if case .story = job.source {} else {
                 app?.library.save(id, StoryRecord(title: job.title, origin: origin(of: job, id), episodes: job.source.count, added: nil), cover: nil)
+                app?.filed(job, pack)
             }
         }
         switch result {
@@ -125,7 +137,7 @@ final class TransferQueue {
             Alerts.finished(kind == .creation ? "La création a échoué" : "La copie a échoué", job.title)
         }
         if kind == .transfer { app?.reloadStories() }
-        if pack != nil { app?.loadPacks() }
+        if !packs.isEmpty { app?.loadPacks() }
         startNext()
         save()
     }
@@ -146,6 +158,8 @@ struct JobWorker: @unchecked Sendable {
     let pace: SpeechPace
     /// Titre et pochette connus, pour une histoire copiée vers le Mac.
     let known: (title: String, cover: Data?)
+    /// Pour une sauvegarde de boîte : histoires déjà rangées, à passer, et pochettes connues.
+    let stored: (ids: Set<UUID>, covers: [UUID: Data])
     let monitor: JobMonitor
     let control: TransferControl
     let kbps: Int
@@ -155,9 +169,9 @@ struct JobWorker: @unchecked Sendable {
 
     init(title: String, source: JobSource, target: JobTarget, cover: Data?, menu: MenuDisplay, voice: String?, replacing: Bool, builtPack: URL?,
          duration: TimeInterval, kbps: Int, blocks: [PackBlock], extras: PackExtras, pace: SpeechPace, device: StoryDevice?,
-         known: (title: String, cover: Data?), monitor: JobMonitor, control: TransferControl) {
+         known: (title: String, cover: Data?), stored: (ids: Set<UUID>, covers: [UUID: Data]), monitor: JobMonitor, control: TransferControl) {
         self.title = title; self.source = source; self.target = target; self.cover = cover; self.menu = menu; self.voice = voice
-        self.replacing = replacing; self.builtPack = builtPack; self.duration = duration; self.kbps = kbps; self.blocks = blocks; self.extras = extras; self.device = device; self.pace = pace; self.known = known
+        self.replacing = replacing; self.builtPack = builtPack; self.duration = duration; self.kbps = kbps; self.blocks = blocks; self.extras = extras; self.device = device; self.pace = pace; self.known = known; self.stored = stored
         self.monitor = monitor; self.control = control
     }
 
@@ -166,6 +180,10 @@ struct JobWorker: @unchecked Sendable {
         if case .story(_, let id) = source {
             guard let device else { throw MooniiError("La boîte n'est plus branchée.") }
             return try save(id, from: device, built)
+        }
+        if case .box(_, let stories) = source {
+            guard let device else { throw MooniiError("La boîte n'est plus branchée.") }
+            return try saveAll(stories.filter { !stored.ids.contains($0.id) }, from: device, built)
         }
         let pack: URL
         if let builtPack, FileManager.default.fileExists(atPath: builtPack.path) {
@@ -200,7 +218,12 @@ struct JobWorker: @unchecked Sendable {
 
         monitor.estimate(.copy, Double(story.totalBytes) / Speeds.copy)
         monitor.start(.copy)
-        try device.install(story, replacing: replacing, control: control) { p in
+        var verifying = false
+        try device.install(story, replacing: replacing, control: control, verifying: { done, total in
+            if !verifying { verifying = true; monitor.start(.verify) }
+            monitor.update(total > 0 ? Double(done) / Double(total) : 1, file: "Relecture de la boîte")
+            monitor.transfer(done: done, total: total)
+        }) { p in
             monitor.update(p.total > 0 ? Double(p.done) / Double(p.total) : 1, file: p.label,
                            fileFraction: p.fileSize > 0 ? Double(p.fileDone) / Double(p.fileSize) : 1)
             monitor.transfer(done: p.done, total: p.total)
@@ -209,7 +232,7 @@ struct JobWorker: @unchecked Sendable {
         let seconds = monitor.duration(.copy)
         Speeds.learn("vitesse.copie", amount: Double(story.totalBytes), seconds: seconds)
         let rate = seconds > 0 ? ", " + Format.rate(Double(story.totalBytes) / seconds) + " en moyenne" : ""
-        return JobOutcome(story: story, summary: Format.bytes(story.totalBytes) + ", copié en " + Format.duration(seconds) + rate)
+        return JobOutcome(story: story, summary: Format.bytes(story.totalBytes) + ", copié et vérifié en " + Format.duration(seconds + monitor.duration(.verify)) + rate)
     }
 
     private func save(_ id: UUID, from device: StoryDevice, _ built: (URL) -> Void) throws -> JobOutcome {
@@ -228,12 +251,44 @@ struct JobWorker: @unchecked Sendable {
         return JobOutcome(pack: file, summary: "Copié en " + Format.duration(monitor.elapsed))
     }
 
+    /// Une histoire illisible n'arrête pas les autres, sauf si la boîte a disparu.
+    private func saveAll(_ stories: [SavedStory], from device: StoryDevice, _ built: (URL) -> Void) throws -> JobOutcome {
+        monitor.start(.save)
+        try device.backupIndex(to: Storage.backups)
+        var saved = 0, failed: [String] = [], first: Error?
+        for (index, story) in stories.enumerated() {
+            try control.checkpoint()
+            do {
+                let file = try device.save(story.id, title: story.title, thumbnail: stored.covers[story.id], to: Storage.packs, control: control) { done, total, _ in
+                    let part = total > 0 ? Double(done) / Double(total) : 0
+                    monitor.update((Double(index) + part) / Double(stories.count), file: story.title, fileFraction: part, left: "Histoire \(index + 1) sur \(stories.count)")
+                }
+                do { _ = try PackInfo.read(file) } catch {
+                    try? FileManager.default.removeItem(at: file)
+                    throw MooniiError("Le format de cette histoire n'est pas reconnu.")
+                }
+                built(file)
+                saved += 1
+            } catch let error where !(error is CancellationError) {
+                guard [.flam, .lunii].contains(BoxProbe.look(at: device.root)) else {
+                    throw MooniiError("La boîte s'est déconnectée. \(saved) histoires sur \(stories.count) sont déjà sauvegardées : rebranchez-la, puis Réessayer continuera avec les autres.")
+                }
+                first = first ?? error
+                failed.append(story.title)
+            }
+        }
+        if saved == 0, let first { throw first }
+        monitor.finish()
+        let text = "\(saved) histoire\(saved > 1 ? "s sauvegardées" : " sauvegardée") en " + Format.duration(monitor.elapsed)
+        return JobOutcome(summary: failed.isEmpty ? text : text + ". Impossible de copier : " + failed.prefix(5).joined(separator: ", "))
+    }
+
     private func create(work: URL) throws -> URL {
         var episodes: [PackEpisode] = []
         switch source {
         case .podcast(let list): episodes = try download(list)
         case .files(let list): episodes = list.map { PackEpisode(title: $0.title, audio: $0.url, duration: $0.duration, look: $0.look, announcement: $0.announcement) }
-        case .pack, .story: break
+        case .pack, .story, .box: break
         }
         let result = Storage.packs.appendingPathComponent(
             Storage.fileName(title) + "-" + PackBuilder.storyID(title: title).lower.prefix(8) + ".zip")

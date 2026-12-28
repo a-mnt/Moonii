@@ -1,5 +1,29 @@
 import Foundation
 
+/// Un pack qui ne marche que sur certaines boîtes. Les histoires officielles copiées depuis une boîte restent protégées par sa clé.
+public struct PackLimit: Equatable, Sendable {
+    public let flam: Bool
+    /// Numéro de série de la boîte d'origine, si le pack ne marche que sur elle.
+    public let serial: String?
+
+    init?(_ kind: PackKind, _ archive: StoryArchive, _ url: URL) {
+        let name = url.lastPathComponent
+        let origin = name.range(of: #"^[0-9A-Fa-f]{8,16}(?=\.)"#, options: .regularExpression).map { name[$0].uppercased() }
+        switch kind {
+        case .studio, .luniiPlain, .luniiV2: return nil
+        case .flamPlain: flam = true; serial = nil
+        case .flamBackup:
+            flam = true
+            serial = archive.names.contains { ($0 as NSString).lastPathComponent == "bt" } ? nil : origin
+        case .luniiFlamBackup: flam = true; serial = origin
+        case .luniiV3: flam = false; serial = origin
+        }
+    }
+    public func accepts(serial box: String, isFlam: Bool) -> Bool { isFlam == flam && (serial == nil || serial == box.uppercased()) }
+    /// « Sauvegarde, pour votre Flam seulement ».
+    public var title: String { serial == nil ? (flam ? "Flam seulement" : "Lunii v3 d'origine seulement") : "Sauvegarde, pour votre \(flam ? "Flam" : "Lunii v3") seulement" }
+}
+
 /// Fiche d'un pack rangé sur le Mac, tous formats confondus, lue sans l'extraire.
 public struct PackInfo: Identifiable, Sendable {
     public let id: URL
@@ -15,6 +39,8 @@ public struct PackInfo: Identifiable, Sendable {
     public let thumbnail: Data?
     /// Format que Moonii sait rouvrir (STUdio).
     public let editable: Bool
+    /// Boîtes qui acceptent ce pack. nil : toutes.
+    public let limit: PackLimit?
 
     public static func read(_ url: URL) throws -> PackInfo { try inspect(ZipReader(url), url) }
 
@@ -26,7 +52,8 @@ public struct PackInfo: Identifiable, Sendable {
             return PackInfo(id: url, story: story, title: clean.isEmpty ? StoryPreparer.title(of: url) : clean, named: !clean.isEmpty,
                             episodeCount: count, bytes: (attributes[.size] as? NSNumber)?.intValue ?? 0,
                             created: attributes[.modificationDate] as? Date ?? .distantPast,
-                            thumbnail: picture.flatMap { archive.names.contains($0) ? try? archive.read($0) : nil }, editable: kind == .studio)
+                            thumbnail: picture.flatMap { archive.names.contains($0) ? try? archive.read($0) : nil }, editable: kind == .studio,
+                            limit: PackLimit(kind, archive, url))
         }
         switch kind {
         case .studio:

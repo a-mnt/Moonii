@@ -61,7 +61,7 @@ public struct RateMeter {
 }
 
 public enum JobStage: Int, CaseIterable, Sendable {
-    case download, convert, voice, prepare, copy, save
+    case download, convert, voice, prepare, copy, save, verify
     public var title: String {
         switch self {
         case .download: "Téléchargement"
@@ -69,7 +69,8 @@ public enum JobStage: Int, CaseIterable, Sendable {
         case .voice: "Annonces vocales"
         case .prepare: "Préparation"
         case .copy: "Copie sur la boîte"
-        case .save: "Copie sur le Mac"
+        case .save: "Copie " + Machine.on
+        case .verify: "Vérification"
         }
     }
 }

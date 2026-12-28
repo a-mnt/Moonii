@@ -7,7 +7,7 @@ struct AnnounceButton: View {
     let key: String
     /// Ce qui est lu sans réglage particulier.
     let title: String
-    var size: CGFloat = 28
+    var size: CGFloat = Metrics.icon
     @State private var shown = false
 
     private var custom: Bool { draft.announcement(key) != nil }
@@ -77,8 +77,10 @@ private struct AnnounceEditor: View {
             }
             if let problem = recorder.problem { Text(problem).foregroundStyle(Palette.danger).fixedSize(horizontal: false, vertical: true) }
         }
-        .padding(16)
-        .frame(width: 400, alignment: .leading)
+        .padding(Machine.isPhone ? 24 : 16)
+        .frame(width: Machine.isPhone ? nil : 400, alignment: .leading)
+        .frame(maxWidth: Machine.isPhone ? .infinity : nil, maxHeight: Machine.isPhone ? .infinity : nil, alignment: .topLeading)
+        .halfSheet()
         .font(.ui(13))
         .foregroundStyle(Palette.ink)
         .tint(Palette.strong)

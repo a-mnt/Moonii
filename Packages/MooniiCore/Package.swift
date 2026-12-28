@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "MooniiCore",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
     products: [.library(name: "MooniiCore", targets: ["MooniiCore"])],
     targets: [
         // Encodeur et décodeur MP3 LAME (LGPL). Toujours optimisé, sinon la conversion est très lente en Debug.

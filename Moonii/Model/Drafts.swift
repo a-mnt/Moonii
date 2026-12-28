@@ -1,4 +1,4 @@
-import AppKit
+import SwiftUI
 import MooniiCore
 import Observation
 
@@ -18,6 +18,8 @@ class PackDraft {
     var menu = MenuDisplay.title
     var voice: String? = Voices.shared.preferred { didSet { Voices.shared.remember(voice) } }
     var destination: Destination?
+    /// Dossier de l'audiothèque où ranger le pack. Gardé d'un pack à l'autre, comme la destination.
+    var folder: UUID?
     var prefix = PrefixChoice.none
     var customWord = ""
     var restarts = false
@@ -76,6 +78,13 @@ class PackDraft {
         last = previous
         undoSteps = history.count
         write(previous)
+    }
+
+    /// Remet une page gardée avec une création. On peut revenir en arrière.
+    func resume(_ page: String) {
+        commit()
+        apply(Data(page.utf8))
+        commit()
     }
 
     /// Reprend la page laissée à la fermeture de l'app.
@@ -231,11 +240,16 @@ final class PodcastDraft: PackDraft {
                 podcast = found
                 marks.clear()
                 name = String(found.title.prefix(65))
-                chosen = Set(found.episodes.suffix(10).map(\.id))
+                Follows.shared.refresh(found)
+                // Les nouveautés d'un podcast suivi, sinon les derniers épisodes qui ne sont pas encore dans un pack.
+                let packed = Follows.shared.packed(found.feed), left = found.episodes.filter { !packed.contains($0.id) }
+                if let fresh = Follows.shared.followed(found.feed)?.fresh, !fresh.isEmpty { chosen = Set(fresh) } else {
+                    chosen = Set((left.isEmpty ? found.episodes : left).suffix(10).map(\.id))
+                }
                 recents[found.title] = found.feed.absoluteString
                 UserDefaults.standard.set(recents, forKey: "podcasts")
                 cover = nil
-                if let url = found.coverURL, let (data, _) = try? await URLSession.shared.data(from: url), NSImage(data: data) != nil { cover = data }
+                if let url = found.coverURL, let (data, _) = try? await URLSession.shared.data(from: url), PlatformImage(data: data) != nil { cover = data }
             } catch { problem = error.localizedDescription }
         }
     }
@@ -281,6 +295,15 @@ final class FilesDraft: PackDraft {
     }
     override func restore() {
         super.restore()
+        dropMissing()
+    }
+    override func resume(_ page: String) {
+        super.resume(page)
+        dropMissing()
+        commit()
+    }
+    /// Retire les histoires dont le fichier audio a été déplacé ou supprimé.
+    private func dropMissing() {
         let gone = items.filter { !FileManager.default.fileExists(atPath: $0.url.path) }
         missing = gone.map { $0.title.isEmpty ? $0.url.lastPathComponent : $0.title }
         edit { marks, order in for item in gone { marks.remove(item.id.uuidString, from: &order) } }
@@ -339,7 +362,7 @@ final class FilesDraft: PackDraft {
             for child in inside.filter(Self.isFolder).sorted(by: Self.before) { groups.append((child.lastPathComponent, Self.audio(in: child))) }
             if name.isEmpty { name = folder.lastPathComponent }
             for picture in ["thumbnail.png", "cover.jpg", "cover.png", "cover.jpeg"] where cover == nil {
-                if let data = try? Data(contentsOf: folder.appendingPathComponent(picture)), NSImage(data: data) != nil { cover = data }
+                if let data = try? Data(contentsOf: folder.appendingPathComponent(picture)), PlatformImage(data: data) != nil { cover = data }
             }
         }
         let list = groups.filter { !$0.files.isEmpty }.map { (name: $0.name, files: $0.files.sorted(by: Self.before)) }

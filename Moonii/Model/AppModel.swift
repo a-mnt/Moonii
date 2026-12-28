@@ -1,4 +1,8 @@
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 import MooniiCore
 import Observation
 import UniformTypeIdentifiers
@@ -13,6 +17,8 @@ struct StoryRow: Identifiable, Equatable {
     var added: Date?
     var size: Int?
     var id: UUID { story.id }
+    /// Les boîtes ne gardent qu'un numéro par histoire : sans catalogue ni souvenir de Moonii, il n'y a pas de titre à montrer.
+    static let unknown = "Histoire inconnue"
 }
 
 /// Une boîte branchée.
@@ -22,6 +28,8 @@ struct Box: Identifiable, Equatable {
     let url: URL
     let kind: Kind
     let device: StoryDevice?
+    /// macOS refuse la lecture : un réglage suffit à la rétablir.
+    var denied = false
     var name: String {
         switch kind {
         case .flam, .lunii: device?.model ?? "Boîte"
@@ -63,10 +71,25 @@ final class AppModel {
     /// Boîte pour laquelle la fenêtre d'import est ouverte.
     var choosingPack: Box?
     private(set) var packs: [PackInfo] = []
+    /// Dossiers de l'audiothèque, et celui qui est ouvert.
+    var folders: [PackFolder] = Storage.load([PackFolder].self, AppModel.foldersFile) ?? [] { didSet { if folders != oldValue { Storage.save(folders, Self.foldersFile) } } }
+    var openFolder: UUID?
+    var namingFolder: FolderNaming?
     private(set) var addingPacks = false
     private(set) var openingPack = false
-    @ObservationIgnored private var packImages: [URL: NSImage] = [:]
+    /// Téléchargement des titres officiels en cours.
+    private(set) var fetchingTitles = false
+    @ObservationIgnored private var lastTitles: Date?
+    @ObservationIgnored private var packImages: [URL: PlatformImage] = [:]
     var notice: Notice?
+    /// Boîte dont on teste la connexion.
+    var testing: Box?
+    /// Change quand des pochettes arrivent, pour redessiner les listes.
+    private(set) var newCovers = 0
+    @ObservationIgnored private var fetchingCovers = false
+    @ObservationIgnored private var coverFailures = Set<UUID>()
+    /// Fichiers ouverts avec Moonii pendant un autre import.
+    @ObservationIgnored private var waitingFiles: [URL] = []
     /// Pack ouvert dans le simulateur.
     var trying: PackInfo?
     /// Histoire en cours de renommage.
@@ -86,6 +109,9 @@ final class AppModel {
     @ObservationIgnored private let deviceQueue = DispatchQueue(label: "fr.a-mnt.moonii.boite", qos: .userInitiated)
 
     private init() {
+        #if !canImport(AppKit)
+        Storage.followMove()
+        #endif
         queue.app = self
         creations.app = self
         loadPacks()
@@ -93,17 +119,22 @@ final class AppModel {
         files.restore()
         creations.restore()
         queue.restore()
+        Follows.shared.seed(creations.jobs)
         Storage.cleanEditing(keeping: podcast.usedFiles + files.usedFiles + creations.jobs.flatMap(\.editedFiles))
         if !files.missing.isEmpty {
             notice = Notice(title: "Des fichiers de votre pack en préparation ont disparu",
                             text: "Ils ont été retirés de la page « Depuis mes MP3 » : " + files.missing.prefix(8).joined(separator: ", "))
         }
+        #if canImport(AppKit)
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
             _ = center.addObserver(forName: name, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { AppModel.shared.scan() }
             }
         }
+        #else
+        try? Sound.record(false)
+        #endif
     }
 
     // MARK: Boîtes
@@ -115,46 +146,96 @@ final class AppModel {
     var connected: [Box] { boxes.filter { $0.device != nil } }
     func device(serial: String) -> StoryDevice? { boxes.first { $0.id == serial }?.device }
 
-    func scan(manual folder: URL? = nil) {
+    /// `retries` : une boîte qui vient d'être branchée met parfois quelques secondes à se laisser lire.
+    func scan(manual folder: URL? = nil, retries: Int = 3) {
         deviceQueue.async {
+            #if canImport(AppKit)
             let keys: Set<URLResourceKey> = [.volumeIsLocalKey, .volumeIsInternalKey]
             // Uniquement les volumes USB : ni disque interne, ni partage réseau.
             var volumes = (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: Array(keys), options: []) ?? []).filter {
                 let v = try? $0.resourceValues(forKeys: keys)
                 return v?.volumeIsLocal != false && v?.volumeIsInternal != true
             }
-            if let folder { volumes.append(folder) }
+            #else
+            if let folder { BoxAccess.shared.add(folder) }
+            var volumes = BoxAccess.shared.volumes(keeping: folder)
+            #endif
+            var chosen: URL?
+            if let folder {
+                // Un dossier choisi à l'intérieur de la boîte désigne la boîte elle-même.
+                let root = (try? folder.resourceValues(forKeys: [.volumeURLKey]))?.volume
+                chosen = [folder, root].compactMap { $0 }.first { [.flam, .lunii].contains(BoxProbe.look(at: $0)) } ?? folder
+                volumes.removeAll { $0.standardizedFileURL.path == chosen?.standardizedFileURL.path }
+                if let chosen { volumes.insert(chosen, at: 0) }
+            }
+            let chosenPath = chosen?.path
             var found: [Box] = []
+            var unread = false
+            var refusal = chosenPath == "/" ? "C'est le disque \(Machine.of). Choisissez celui de la boîte, souvent nommé LUNII ou FLAM." : nil
             for volume in volumes where volume.path != "/" {
-                guard FlamDevice.isFlam(volume) || LuniiDevice.isLunii(volume) else { continue }
+                let probe = BoxProbe.look(at: volume)
+                if let text = probe.explanation(volume: volume.lastPathComponent) {
+                    if case .other = probe {} else if BoxProbe.looksLikeBox(volume) { unread = true }
+                    if volume == chosen { refusal = text }
+                    if BoxProbe.looksLikeBox(volume) {
+                        found.append(Box(id: volume.path, url: volume, kind: .unreadable(text), device: nil, denied: probe == .denied))
+                    }
+                    continue
+                }
                 do {
-                    let flam = FlamDevice.isFlam(volume)
+                    let flam = probe == .flam
                     let device: StoryDevice = flam ? try FlamDevice(root: volume) : try LuniiDevice(root: volume, backups: [Storage.luniiQT])
                     if !found.contains(where: { $0.id == device.serial }) {
                         found.append(Box(id: device.serial, url: volume, kind: flam ? .flam : .lunii, device: device))
                     }
                 } catch { found.append(Box(id: volume.path, url: volume, kind: .unreadable(error.localizedDescription), device: nil)) }
             }
-            let boxes = found
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.apply(boxes, manual: folder != nil) } }
+            let boxes = found, again = unread && retries > 0, reason = refusal
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.apply(boxes, chosen: chosenPath, refusal: reason)
+                    guard again else { return }
+                    Task { try? await Task.sleep(for: .seconds(3)); self.scan(retries: retries - 1) }
+                }
+            }
         }
     }
 
-    private func apply(_ found: [Box], manual: Bool) {
+    #if !canImport(AppKit)
+    /// iPadOS ne prévient pas d'un branchement : Moonii regarde de temps en temps si les boîtes ont changé.
+    func watchBoxes() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, queue.running == nil, UIApplication.shared.applicationState == .active else { continue }
+            let shown = Set(boxes.map(\.url.path))
+            deviceQueue.async {
+                guard Set(BoxAccess.shared.volumes().map(\.path)) != shown else { return }
+                DispatchQueue.main.async { MainActor.assumeIsolated { self.scan() } }
+            }
+        }
+    }
+    #endif
+
+    private func apply(_ found: [Box], chosen: String?, refusal: String?) {
+        #if canImport(AppKit)
         // Un dossier choisi à la main reste affiché tant qu'il existe.
-        let kept = boxes.filter { old in !found.contains { $0.id == old.id } && !old.url.path.hasPrefix("/Volumes/")
+        let kept = boxes.filter { old in old.device != nil && !found.contains { $0.id == old.id } && !old.url.path.hasPrefix("/Volumes/")
             && FileManager.default.fileExists(atPath: old.url.path) }
+        #else
+        let kept: [Box] = [] // `BoxAccess` rend déjà toutes les boîtes joignables
+        #endif
         let all = found + kept
         let arrived = all.first { new in !boxes.contains { $0.id == new.id } }
         boxes = all
         for box in all where !backedUp.contains(box.id) { backedUp.insert(box.id); backup(box) }
         backedUp.formIntersection(all.map(\.id))
-        if let arrived, route == .welcome || manual { route = .box(arrived.id) }
+        if let picked = found.first(where: { $0.url.path == chosen }) { route = .box(picked.id) }
+        else if let arrived, route == .welcome { route = .box(arrived.id) }
         if case .box(let id) = route, !all.contains(where: { $0.id == id }) {
             route = all.first.map { .box($0.id) } ?? .welcome
         }
-        if manual, found.isEmpty {
-            notice = Notice(title: "Ce n'est pas une boîte à histoires", text: "Choisissez le volume de la Flam ou de la Lunii, celui qui contient ses fichiers.")
+        if let refusal, !found.contains(where: { $0.url.path == chosen }) {
+            notice = Notice(title: "Moonii ne reconnaît pas de boîte ici", text: refusal)
         }
         reloadStories()
     }
@@ -187,11 +268,14 @@ final class AppModel {
             rows[box.id] = stories.map { story in
                 let record = library.record(story.id)
                 let sameCopy = known[story.id].map { $0.added == record?.added } ?? false
-                return StoryRow(story: story, title: library.name(story.id) ?? record?.title ?? story.infoTitle ?? "Histoire inconnue",
+                return StoryRow(story: story, title: library.name(story.id) ?? record?.title ?? story.infoTitle
+                                    ?? packs.first { $0.story == story.id && $0.named }?.title ?? StoryRow.unknown,
                                 episodes: record?.episodes ?? 0, origin: record?.origin ?? .unknown,
                                 added: record?.added, size: sameCopy ? known[story.id]?.size : nil)
             }
             measure(box)
+            fetchCovers()
+            if rows[box.id]?.contains(where: { $0.title == StoryRow.unknown }) == true { fetchTitles() }
         }
     }
 
@@ -257,7 +341,7 @@ final class AppModel {
             : "\(lost.count) sur \(chosen.count) ne sont pas dans l'audiothèque : leur suppression sera définitive."
         notice = Notice(title: chosen.count == 1 ? "Supprimer « \(first.title) » ?" : "Supprimer \(chosen.count) histoires ?", text: text,
                         action: ("Supprimer", { self.change(box) { for id in ids { try $0.remove(id) } } }),
-                        other: lost.isEmpty ? nil : ("Copier d'abord sur le Mac", { self.saveToMac(box, Set(lost.map(\.id))) }))
+                        other: lost.isEmpty ? nil : ("Copier d'abord " + Machine.on, { self.saveToMac(box, Set(lost.map(\.id))) }))
     }
 
     /// Copie des histoires de la boîte dans l'audiothèque.
@@ -274,6 +358,69 @@ final class AppModel {
         guard missing.isEmpty, let first = chosen.first else { return start(missing) }
         notice = Notice(title: chosen.count == 1 ? "« \(first.title) » est déjà dans l'audiothèque" : "Ces histoires sont déjà dans l'audiothèque",
                         text: "Vous pouvez faire une deuxième copie à côté de la première.", action: ("Copier quand même", { start(chosen) }))
+    }
+
+    // MARK: Sauvegarde et test de la boîte
+
+    private func backupName(_ serial: String, _ model: String) -> String { "Sauvegarde \(model) \(serial.suffix(4))" }
+
+    /// Copie dans l'audiothèque toutes les histoires qui n'y sont pas encore, avec l'ordre et l'identité de la boîte.
+    func backupBox(_ box: Box) {
+        guard let device = box.device else { return }
+        deviceQueue.async { try? device.backupIndex(to: Storage.backups) }
+        let present = (rows[box.id] ?? []).filter(\.story.exists), stored = Set(packs.map(\.story))
+        let missing = present.filter { !stored.contains($0.id) }
+        guard !missing.isEmpty else {
+            notice = Notice(title: present.isEmpty ? "Aucune histoire à sauvegarder" : "Tout est déjà sauvegardé",
+                            text: present.isEmpty ? "Cette boîte est vide." : "Les \(present.count) histoires de la boîte sont dans l'audiothèque. L'ordre et l'identité de la boîte viennent d'être enregistrés.")
+            return
+        }
+        let bytes = missing.reduce(0) { $0 + ($1.size ?? 80_000_000) }
+        if let free = Storage.freeSpace, free < bytes + 500_000_000 {
+            notice = Notice(title: "Pas assez de place \(Machine.on)", text: "La sauvegarde demande environ \(Format.bytes(bytes)). Il reste \(Format.bytes(free)).")
+            return
+        }
+        let already = present.count - missing.count
+        notice = Notice(title: "Sauvegarder \(box.name) ?",
+                        text: "\(missing.count == 1 ? "Une histoire sera copiée" : "\(missing.count) histoires seront copiées") \(Machine.on), environ \(Format.bytes(bytes)), dans le dossier « \(backupName(box.id, box.kind == .flam ? "Flam" : "Lunii")) » de l'audiothèque."
+                            + (already > 0 ? " Les \(already) autres y sont déjà." : "") + " Les histoires officielles ne pourront être remises que sur cette boîte.",
+                        action: ("Sauvegarder", {
+                            self.queue.add(TransferJob(title: "Sauvegarde de \(box.name)", source: .box(box.id, missing.map { SavedStory(id: $0.id, title: $0.title) }),
+                                                       target: .library, expectedBytes: bytes))
+                            self.route = .transfers
+                        }), destructive: false)
+    }
+
+    /// Ce qu'une sauvegarde peut passer, et les pochettes à joindre.
+    func stored(_ job: TransferJob) -> (ids: Set<UUID>, covers: [UUID: Data]) {
+        guard case .box(_, let stories) = job.source else { return ([], [:]) }
+        return (Set(packs.map(\.story)), Dictionary(stories.compactMap { story in library.coverData(story.id).map { (story.id, $0) } }, uniquingKeysWith: { a, _ in a }))
+    }
+
+    func fileBackup(_ files: [URL], serial: String, isFlam: Bool) {
+        guard !files.isEmpty else { return }
+        let name = backupName(serial, isFlam ? "Flam" : "Lunii")
+        let folder: UUID
+        if let old = folders.first(where: { $0.name.hasPrefix("Sauvegarde ") && $0.name.hasSuffix(" " + serial.suffix(4)) }) { folder = old.id } else {
+            let new = PackFolder(name: name)
+            folders.append(new)
+            folder = new.id
+        }
+        move(files.map(\.lastPathComponent), to: folder)
+    }
+
+    func startTest(_ box: Box) {
+        guard queue.running == nil else {
+            notice = Notice(title: "Un transfert est en cours", text: "Attendez la fin pour tester la connexion.")
+            return
+        }
+        testing = box
+    }
+    func test(_ box: Box, control: TransferControl, progress: TestProgress, done: @escaping @MainActor (Result<BoxTest.Report, Error>) -> Void) {
+        deviceQueue.async {
+            let result = Result { try BoxTest.run(box.url, control: control) { progress.set($0, $1) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(result) } }
+        }
     }
 
     /// Titre et pochette à ranger avec une histoire copiée vers le Mac.
@@ -301,6 +448,7 @@ final class AppModel {
             notice = Notice(title: "Un transfert est en cours", text: "Attendez la fin ou annulez-le avant d'éjecter la boîte.")
             return
         }
+        #if canImport(AppKit)
         deviceQueue.async {
             let result = Result { try NSWorkspace.shared.unmountAndEjectDevice(at: box.url) }
             DispatchQueue.main.async {
@@ -310,12 +458,23 @@ final class AppModel {
                 }
             }
         }
+        #else
+        // iPadOS n'offre pas l'éjection aux apps : on s'assure que tout est écrit, en passant après les modifications en attente.
+        deviceQueue.async {
+            sync()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.notice = Notice(title: "Vous pouvez débrancher la boîte", text: "Tout est enregistré. Retirez simplement le câble.")
+                }
+            }
+        }
+        #endif
     }
 
     // MARK: Audiothèque
 
     func loadPacks() {
-        let known = Dictionary(packs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let known = Dictionary(packs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }), ready = Pictures(images: packImages)
         DispatchQueue.global(qos: .userInitiated).async {
             let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
             let files = (try? FileManager.default.contentsOfDirectory(at: Storage.packs, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)) ?? []
@@ -325,10 +484,21 @@ final class AppModel {
                    now.fileSize == old.bytes, now.contentModificationDate == old.created { return old }
                 return try? PackInfo.read(url)
             }.sorted { $0.created > $1.created }
+            // Pochettes réduites ici, hors du fil de l'interface. Celles d'un pack inchangé sont reprises.
+            var made = Pictures()
+            for pack in found {
+                if let old = known[pack.id], old.created == pack.created, old.bytes == pack.bytes, let image = ready.images[pack.id] { made.images[pack.id] = image } else {
+                    made.images[pack.id] = pack.thumbnail.flatMap(Thumb.make)
+                }
+            }
+            let pictures = made
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self.packImages = [:]
+                    self.packImages = pictures.images
                     self.packs = found
+                    self.fetchCovers()
+                    // Un pack rangé ici peut donner son nom à une histoire de la boîte.
+                    if self.rows.values.contains(where: { $0.contains { $0.title == StoryRow.unknown } }) { self.reloadStories() }
                 }
             }
         }
@@ -336,16 +506,60 @@ final class AppModel {
 
     func title(_ pack: PackInfo) -> String { library.name(pack.story) ?? (pack.named ? pack.title : library.record(pack.story)?.title ?? pack.title) }
 
-    func cover(_ pack: PackInfo) -> NSImage? {
+    func cover(_ pack: PackInfo) -> PlatformImage? {
+        _ = newCovers
         if let image = packImages[pack.id] { return image }
-        let image = pack.thumbnail.flatMap(NSImage.init(data:)) ?? library.cover(pack.story)
+        let image = pack.thumbnail.flatMap(Thumb.make) ?? library.cover(pack.story)
         packImages[pack.id] = image
         return image
     }
 
     func origin(_ pack: PackInfo) -> StoryOrigin {
-        if let known = library.record(pack.story)?.origin, known == .podcast || known == .files { return known }
+        if let known = library.record(pack.story)?.origin, [.podcast, .files, .official].contains(known) { return known }
         return .pack
+    }
+
+    func cover(story id: UUID) -> PlatformImage? {
+        _ = newCovers
+        return library.cover(id)
+    }
+
+    /// Va chercher les pochettes officielles qui manquent à l'écran, quelques-unes à la fois.
+    private func fetchCovers() {
+        guard !fetchingCovers else { return }
+        let shown = rows.values.flatMap { $0.map(\.id) } + packs.filter { $0.thumbnail == nil }.map(\.story)
+        let wanted = Set(shown).subtracting(coverFailures).compactMap { id in library.missingCover(id).map { (id, $0) } }
+        guard !wanted.isEmpty else { return }
+        fetchingCovers = true
+        Task {
+            for start in stride(from: 0, to: wanted.count, by: 4) {
+                await withTaskGroup(of: (UUID, Data?).self) { group in
+                    for (id, url) in wanted[start..<min(start + 4, wanted.count)] {
+                        group.addTask {
+                            guard let (data, response) = try? await URLSession.shared.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200,
+                                  Thumb.make(data) != nil else { return (id, nil) }
+                            return (id, data)
+                        }
+                    }
+                    for await (id, data) in group {
+                        if let data { library.keepCover(data, for: id) } else { coverFailures.insert(id) }
+                    }
+                }
+                newCovers += 1
+            }
+            fetchingCovers = false
+        }
+    }
+
+    /// Le pack accepte cette boîte. Une histoire protégée ne marche que sur celle d'où elle vient.
+    func accepts(_ pack: PackInfo, _ box: Box) -> Bool { pack.limit?.accepts(serial: box.id, isFlam: box.kind == .flam) ?? true }
+    func hosts(_ pack: PackInfo) -> [Box] { connected.filter { accepts(pack, $0) } }
+
+    /// Fichiers ouverts avec Moonii depuis le Finder, Fichiers ou AirDrop.
+    func openFiles(_ urls: [URL]) {
+        route = .library
+        guard !addingPacks else { waitingFiles += urls; return }
+        addPacks(urls)
     }
 
     /// Range des packs dans l'audiothèque. `box` : les copie aussi sur cette boîte.
@@ -353,7 +567,7 @@ final class AppModel {
         guard !urls.isEmpty, !addingPacks else { return }
         let files = urls.filter { StoryPreparer.extensions.contains($0.pathExtension.lowercased()) }
         guard !files.isEmpty else {
-            notice = Notice(title: "Format non reconnu", text: "Moonii importe les packs .zip, .7z et .pk.")
+            notice = Notice(title: "Format non reconnu", text: "Moonii importe les packs \(Machine.packFormats).")
             return
         }
         addingPacks = true
@@ -384,6 +598,11 @@ final class AppModel {
 
     private func added(_ files: [URL], duplicates: [URL], problems: [String], _ box: Box?) {
         addingPacks = false
+        // Importés depuis un dossier ouvert, ils y sont rangés.
+        if box == nil, route == .library, let openFolder {
+            let home = Storage.packs.standardizedFileURL.path
+            move(files.filter { $0.deletingLastPathComponent().standardizedFileURL.path == home }.map(\.lastPathComponent), to: openFolder)
+        }
         loadPacks()
         if let box {
             for url in files {
@@ -391,6 +610,11 @@ final class AppModel {
                 queue.add(TransferJob(title: StoryPreparer.displayTitle(url), source: .pack(url), target: box.target, expectedBytes: size))
             }
             if !files.isEmpty { route = .transfers }
+        }
+        defer {
+            let next = waitingFiles
+            waitingFiles = []
+            if !next.isEmpty { addPacks(next) }
         }
         if !problems.isEmpty {
             notice = Notice(title: problems.count == 1 ? "Un pack n'a pas pu être importé" : "\(problems.count) packs n'ont pas pu être importés",
@@ -407,6 +631,14 @@ final class AppModel {
 
     /// Copie depuis l'audiothèque, avec confirmation si des histoires de la boîte vont être remplacées.
     func send(_ packs: [PackInfo], to box: Box) {
+        let refused = packs.filter { !accepts($0, box) }
+        if let first = refused.first {
+            let rest = packs.filter { accepts($0, box) }
+            notice = Notice(title: refused.count == 1 ? "« \(title(first)) » ne va pas sur cette boîte" : "\(refused.count) packs ne vont pas sur cette boîte",
+                            text: "Ces histoires sont protégées ou faites pour un autre modèle : elles ne marchent que sur leur boîte d'origine.",
+                            action: rest.isEmpty ? nil : ("Copier les autres", { self.send(rest, to: box) }), destructive: false)
+            return
+        }
         let present = packs.filter { isOnBox($0.story, box) }
         guard let first = present.first else { return transfer(packs, to: box) }
         notice = Notice(title: present.count == 1 ? "« \(title(first)) » est déjà sur la boîte" : "\(present.count) histoires sont déjà sur la boîte",
@@ -461,7 +693,7 @@ final class AppModel {
     func confirmTrash(_ packs: [PackInfo]) {
         guard let first = packs.first else { return }
         notice = Notice(title: packs.count == 1 ? "Supprimer « \(title(first)) » de l'audiothèque ?" : "Supprimer \(packs.count) packs de l'audiothèque ?",
-                        text: "Les fichiers iront dans la corbeille du Mac. Les histoires déjà sur une boîte y restent.",
+                        text: (Machine.isTouch ? "La suppression est définitive." : "Les fichiers iront dans la corbeille du Mac.") + " Les histoires déjà sur une boîte y restent.",
                         action: ("Supprimer", { for pack in packs { self.trash(pack) } }))
     }
 
@@ -471,7 +703,12 @@ final class AppModel {
             return
         }
         do {
+            #if canImport(AppKit)
             try FileManager.default.trashItem(at: pack.id, resultingItemURL: nil)
+            #else
+            try FileManager.default.removeItem(at: pack.id)
+            #endif
+            move([pack], to: nil)
             packs.removeAll { $0.id == pack.id }
         } catch { loadPacks() }
     }
@@ -491,8 +728,15 @@ final class AppModel {
         }
         func start(_ target: JobTarget, replacing: Bool = false, sendTo: JobTarget? = nil) {
             draft.commit()
-            creations.add(TransferJob(title: name, source: source, target: target, cover: cover, menu: menu, voice: voice, blocks: blocks, extras: extras,
-                                      expectedBytes: Int(duration * quality.bytesPerSecond), expectedDuration: duration, replacing: replacing, sendTo: sendTo))
+            let job = TransferJob(title: name, source: source, target: target, cover: cover, menu: menu, voice: voice, blocks: blocks, extras: extras,
+                                  expectedBytes: Int(duration * quality.bytesPerSecond), expectedDuration: duration, replacing: replacing, sendTo: sendTo)
+            // La création emporte la page avec elle : elle peut se vider pour le pack suivant.
+            job.draft = String(data: draft.snapshot, encoding: .utf8)
+            job.feed = (draft as? PodcastDraft)?.podcast?.feed
+            job.folder = draft.folder
+            creations.add(job)
+            draft.clear()
+            draft.commit()
             route = .creations
         }
         // Le pack est toujours rangé dans l'audiothèque : une version du même nom y serait remplacée, quelle que soit la destination.
@@ -505,12 +749,16 @@ final class AppModel {
         var places = packs.contains { $0.story == id } ? ["dans l'audiothèque"] : []
         switch destination {
         case .file:
+            #if canImport(AppKit)
             confirm(places) {
                 let panel = NSSavePanel()
                 panel.allowedContentTypes = [.zip]
                 panel.nameFieldStringValue = Storage.fileName(name) + ".zip"
                 if panel.runModal() == .OK, let url = panel.url { start(.file(url)) }
             }
+            #else
+            confirm(places) { start(.library) } // sur iPad, le fichier se partage ensuite depuis l'audiothèque
+            #endif
         case .library: confirm(places) { start(.library) }
         case .box(let serial):
             guard let box = connected.first(where: { $0.id == serial }) else { return }
@@ -522,6 +770,43 @@ final class AppModel {
                                 action: ("Créer sans copier", { confirm(places) { start(.library) } }))
             } else { let onBox = places.contains("sur la boîte"); confirm(places) { start(.library, replacing: onBox, sendTo: box.target) } }
         }
+    }
+
+    /// Rouvre la page de création d'un pack, avec tout ce qu'elle contenait au lancement.
+    func resume(_ job: TransferJob) {
+        guard let page = job.draft, job.state != .running else { return }
+        let podcasts = if case .podcast = job.source { true } else { false }
+        let draft: PackDraft = podcasts ? podcast : files
+        func show() {
+            guard job.state != .running else { return } // la file a pu avancer pendant la question
+            draft.resume(page)
+            // Un pack réussi reste dans la liste. Les autres repartiront de la page.
+            if job.state != .done { creations.remove(job) }
+            route = podcasts ? .podcast : .mp3
+            if !podcasts, !files.missing.isEmpty {
+                notice = Notice(title: "Des fichiers ne sont plus à leur place", text: "Ils ont été retirés de la page : " + files.missing.prefix(8).joined(separator: ", "))
+            }
+        }
+        if draft.isEmpty { show() } else {
+            notice = Notice(title: "Reprendre « \(job.title) » ?",
+                            text: "Le pack que vous préparez sur la page « \(podcasts ? "Depuis un podcast" : "Depuis mes MP3") » sera remplacé. La flèche de retour en arrière permet de le retrouver.",
+                            action: ("Reprendre", { show() }))
+        }
+    }
+
+    /// Retirer une création qui n'a pas abouti perd aussi sa page : on demande d'abord.
+    func discard(_ jobs: [TransferJob], from queue: TransferQueue) {
+        let remove = { for job in jobs { queue.remove(job) } }
+        let unfinished = jobs.filter { $0.draft != nil && $0.state != .done }
+        guard let first = unfinished.first else { return remove() }
+        notice = Notice(title: unfinished.count == 1 ? "Retirer « \(first.title) » ?" : "Retirer \(unfinished.count) créations inachevées ?",
+                        text: "Le choix des histoires, les titres et les réglages seront perdus. Vos fichiers audio ne risquent rien.", action: ("Retirer", remove))
+    }
+
+    /// Après une création : range le pack dans le dossier choisi et retient ses épisodes.
+    func filed(_ job: TransferJob, _ pack: URL) {
+        if let folder = job.folder, folders.contains(where: { $0.id == folder }) { move([pack.lastPathComponent], to: folder) }
+        if let feed = job.feed, case .podcast(let episodes) = job.source { Follows.shared.markPacked(episodes.map(\.id), feed: feed) }
     }
 
     /// Un pack prévu pour une boîte rejoint la file des transferts dès qu'il est créé.
@@ -540,14 +825,36 @@ final class AppModel {
                         action: ("Annuler \(kind.name)", { control.cancel() }), dismiss: "Continuer")
     }
 
+    /// À la demande : le résultat est toujours annoncé.
     func refreshCatalog() {
         Task {
-            do {
-                try await OfficialCatalog.download()
-                library.reloadCatalogs()
-                reloadStories()
-            } catch { notice = Notice(title: "Titres officiels indisponibles", text: error.localizedDescription) }
+            guard !fetchingTitles else { return }
+            if let problem = await downloadCatalog() { notice = Notice(title: "Titres officiels indisponibles", text: problem) } else {
+                notice = Notice(title: "Titres officiels à jour", text: "Les histoires officielles de vos boîtes ont retrouvé leur nom.")
+            }
         }
+    }
+
+    /// Dès qu'une histoire sans titre s'affiche, une fois par jour au plus et sans message si l'appareil est hors ligne.
+    private func fetchTitles() {
+        let written = (try? FileManager.default.attributesOfItem(atPath: Storage.catalog.path))?[.modificationDate] as? Date
+        let recent = written.map { abs($0.timeIntervalSinceNow) < 86_400 } ?? false
+        let tried = lastTitles.map { abs($0.timeIntervalSinceNow) < 300 } ?? false
+        guard !fetchingTitles, !recent, !tried else { return }
+        Task { _ = await downloadCatalog() }
+    }
+
+    /// Rend l'explication d'un échec, ou nil.
+    private func downloadCatalog() async -> String? {
+        fetchingTitles = true
+        lastTitles = Date()
+        defer { fetchingTitles = false }
+        do {
+            try await OfficialCatalog.download()
+            library.reloadCatalogs()
+            reloadStories()
+            return nil
+        } catch { return error.localizedDescription }
     }
 
     func saveDrafts() { podcast.commit(); files.commit() }

@@ -1,7 +1,7 @@
 import Foundation
 import MooniiCore
 
-/// Dossiers de l'application sur le Mac.
+/// Dossiers de l'application.
 enum Storage {
     static let support: URL = make(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Moonii"))
     static let backups: URL = make(support.appendingPathComponent("Sauvegardes"))
@@ -15,12 +15,29 @@ enum Storage {
     static let library = support.appendingPathComponent("histoires.json")
     static let catalog = support.appendingPathComponent("catalogue-officiel.json")
     /// Données de Lunii.QT, lues mais jamais modifiées.
+    #if canImport(AppKit)
     static let luniiQT = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".lunii-qt")
+    #else
+    static let luniiQT = support.appendingPathComponent("lunii-qt") // absent sur iPad
+    #endif
 
     private static func make(_ url: URL) -> URL {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
+
+    #if !canImport(AppKit)
+    /// À chaque mise à jour, iPadOS peut déplacer le dossier de Moonii : les chemins enregistrés sont corrigés avant toute lecture.
+    static func followMove() {
+        let now = URL(fileURLWithPath: NSHomeDirectory()).lastPathComponent, before = UserDefaults.standard.string(forKey: "dossier")
+        UserDefaults.standard.set(now, forKey: "dossier")
+        guard let before, before != now, UUID(uuidString: before) != nil, UUID(uuidString: now) != nil else { return }
+        for url in (try? FileManager.default.contentsOfDirectory(at: drafts, includingPropertiesForKeys: nil)) ?? [] {
+            guard let text = try? String(contentsOf: url, encoding: .utf8), text.contains(before) else { continue }
+            try? Data(text.replacingOccurrences(of: before, with: now).utf8).write(to: url, options: .atomic)
+        }
+    }
+    #endif
 
     static func load<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
         (try? Data(contentsOf: drafts.appendingPathComponent(name + ".json"))).flatMap { try? JSONDecoder().decode(type, from: $0) }
@@ -39,6 +56,16 @@ enum Storage {
             let path = entry.standardizedFileURL.path
             if !kept.contains(where: { $0 == path || $0.hasPrefix(path + "/") }) { try? FileManager.default.removeItem(at: entry) }
         }
+    }
+
+    /// Place disponible, avec celle que le système sait libérer.
+    static var freeSpace: Int? {
+        #if canImport(Darwin)
+        let key = URLResourceKey.volumeAvailableCapacityForImportantUsageKey
+        return (try? packs.resourceValues(forKeys: [key]))?.volumeAvailableCapacityForImportantUsage.map { Int($0) }
+        #else
+        return nil
+        #endif
     }
 
     static func size(_ folder: URL) -> Int {

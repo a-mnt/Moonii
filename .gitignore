@@ -6,3 +6,5 @@ xcuserdata/
 Package.resolved
 *.dmg
 creer-dmg.log
+*.ipa
+creer-ipa.log

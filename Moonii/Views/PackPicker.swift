@@ -1,4 +1,3 @@
-import AppKit
 import MooniiCore
 import SwiftUI
 
@@ -16,17 +15,19 @@ struct PackPicker: View {
         VStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Importer un pack").font(.ui(20, .bold)).accessibilityAddTraits(.isHeader)
-                Text("Vers \(box.name). " + (model.packs.isEmpty ? "Choisissez un fichier du Mac."
+                Text("Vers \(box.name). " + (model.packs.isEmpty ? "Choisissez un fichier \(Machine.of)."
                     : counted(model.packs.count, "pack") + " dans l'audiothèque, " + counted(picked.count, "coché") + ".")).foregroundStyle(Palette.muted)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            HStack(spacing: 10) {
-                Button("Choisir un fichier…") {
-                    let files = Panels.open("Choisissez un ou plusieurs packs .zip, .7z ou .pk.", types: Panels.packs, multiple: true)
-                    if !files.isEmpty { dismiss(); model.importPacks(files, to: box) }
+            HStack(spacing: Machine.isPhone ? 6 : 10) {
+                Button(Machine.isPhone ? "Fichier…" : "Choisir un fichier…") {
+                    Panels.open("Choisissez un ou plusieurs packs \(Machine.packFormats).", types: Panels.packs, multiple: true) { files in
+                        dismiss()
+                        model.importPacks(files, to: box)
+                    }
                 }
                 .buttonStyle(SoftButton(fill: .white))
                 Spacer()
@@ -41,16 +42,16 @@ struct PackPicker: View {
             }
         }
         .padding(20)
-        .frame(width: 620, height: 520)
+        .sheetSize(620, 520)
         .font(.ui(13))
         .foregroundStyle(Palette.ink)
         .tint(Palette.strong)
         .background(Palette.soft)
         .preferredColorScheme(.light)
         .task { model.loadPacks() }
-        .alert("Supprimer « \(deleting?.title ?? "") » du Mac ?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+        .alert("Supprimer « \(deleting?.title ?? "") » \(Machine.of) ?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                presenting: deleting) { pack in
-            Button("Mettre à la corbeille", role: .destructive) { chosen.remove(pack.id); model.trash(pack) }
+            Button(Machine.isTouch ? "Supprimer" : "Mettre à la corbeille", role: .destructive) { chosen.remove(pack.id); model.trash(pack) }
             Button("Annuler", role: .cancel) {}
         } message: { _ in Text("L'histoire reste sur la boîte si elle y est déjà.") }
     }
@@ -86,15 +87,18 @@ struct PackPicker: View {
                 }
                 .contentShape(Rectangle())
             }
-            .toggleStyle(.checkbox)
-            RoundIcon(symbol: "folder", label: "Afficher dans le Finder") { NSWorkspace.shared.activateFileViewerSelecting([pack.id]) }
-            RoundIcon(symbol: "trash", label: "Supprimer du Mac…", fill: Palette.dangerSoft, tint: Palette.danger) { deleting = pack }
+            .checkbox()
+            .disabled(!model.accepts(pack, box))
+            .opacity(model.accepts(pack, box) ? 1 : 0.5)
+            RoundIcon(symbol: Files.symbol, label: Files.label) { Files.show(pack.id) }
+            RoundIcon(symbol: "trash", label: "Supprimer \(Machine.of)…", fill: Palette.dangerSoft, tint: Palette.danger) { deleting = pack }
         }
         .padding(.horizontal, 14)
         .frame(height: 56)
     }
 
     private func details(_ pack: PackInfo) -> String {
+        if !model.accepts(pack, box), let limit = pack.limit { return limit.title }
         let date = pack.created.formatted(date: .abbreviated, time: .omitted)
         let base = (pack.episodeCount > 0 ? counted(pack.episodeCount, "histoire") + ", " : "") + "\(Format.bytes(pack.bytes)), \(date)"
         return model.isOnBox(pack.story, box) ? base + ". Déjà sur la boîte, sera remplacé" : base

@@ -1,4 +1,8 @@
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 import UserNotifications
 
 /// Notifications de fin de travail, quand Moonii n'est pas au premier plan.
@@ -8,8 +12,12 @@ enum Alerts {
     static func prepare() { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { @Sendable _, _ in } }
 
     static func finished(_ title: String, _ text: String) {
+        #if canImport(AppKit)
         guard !NSApplication.shared.isActive else { return }
         NSApplication.shared.requestUserAttention(.informationalRequest)
+        #else
+        guard UIApplication.shared.applicationState != .active else { return }
+        #endif
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = text

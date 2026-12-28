@@ -183,6 +183,91 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(plan(), "=eac")
     }
 
+    func testBoxProbe() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("LUNII")
+        defer { try? fm.removeItem(at: root.deletingLastPathComponent()) }
+        XCTAssertEqual(BoxProbe.look(at: root), .failed(code: 2))
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        XCTAssertEqual(BoxProbe.look(at: root), .other(names: []))
+        try Data().write(to: root.appendingPathComponent(".pi"))
+        XCTAssertEqual(BoxProbe.look(at: root), .other(names: [".pi"]))
+        XCTAssertTrue(BoxProbe.look(at: root).explanation(volume: "LUNII")!.contains("identité (.md) manque"))
+        try Data().write(to: root.appendingPathComponent(".md"))
+        XCTAssertEqual(BoxProbe.look(at: root), .lunii)
+        XCTAssertNil(BoxProbe.lunii.explanation(volume: "LUNII"))
+        try Data().write(to: root.appendingPathComponent(".mdf"))
+        XCTAssertEqual(BoxProbe.look(at: root), .flam)
+        XCTAssertTrue(BoxProbe.looksLikeBox(URL(fileURLWithPath: "/Volumes/LUNII 1")))
+        XCTAssertFalse(BoxProbe.looksLikeBox(URL(fileURLWithPath: "/Volumes/Luniistore")))
+    }
+
+    private func fakeFlam() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("FLAM")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("str"), withIntermediateDirectories: true)
+        try Data([1]).write(to: root.appendingPathComponent(".mdf"))
+        for i in 0..<20 { try Data(repeating: UInt8(i), count: 100_000 + i).write(to: root.appendingPathComponent("str/\(i).mp3")) }
+        return root
+    }
+
+    func testBoxTest() throws {
+        let root = try fakeFlam(), str = root.appendingPathComponent("str")
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let good = try BoxTest.run(root, control: TransferControl()) { _, _ in }
+        XCTAssertEqual(good.verdict, .good)
+        XCTAssertEqual(good.files, 21)
+        XCTAssertFalse(good.text.contains(root.path))
+        XCTAssertLessThan(try BoxTest.run(root, limit: 300_000, control: TransferControl()) { _, _ in }.files, 6)
+        // Le disque disparaît en cours de route.
+        var cut = false
+        let lost = try BoxTest.run(root, control: TransferControl()) { _, bytes in
+            if bytes > 500_000, !cut { cut = true; try? FileManager.default.moveItem(at: root, to: root.appendingPathExtension("parti")) }
+        }
+        XCTAssertEqual(lost.verdict, .vanished)
+        try FileManager.default.moveItem(at: root.appendingPathExtension("parti"), to: root)
+        // Un contenu qui change d'une lecture à l'autre.
+        var once = false
+        let odd = try BoxTest.run(root, control: TransferControl()) { fraction, _ in
+            if fraction > 0.9, !once {
+                once = true
+                for i in 0..<20 { try? Data(repeating: 99, count: 100_000 + i).write(to: str.appendingPathComponent("\(i).mp3")) }
+            }
+        }
+        XCTAssertEqual(odd.verdict, .unstable)
+        let control = TransferControl(); control.cancel()
+        XCTAssertThrowsError(try BoxTest.run(root, control: control) { _, _ in })
+        try FileManager.default.removeItem(at: root.appendingPathComponent(".mdf"))
+        guard case .unreadable = try BoxTest.run(root, control: TransferControl(), progress: { _, _ in }).verdict else { return XCTFail() }
+    }
+
+    func testSameFile() throws {
+        let dir = FileManager.default.temporaryDirectory, a = dir.appendingPathComponent(UUID().uuidString), b = dir.appendingPathComponent(UUID().uuidString)
+        defer { for url in [a, b] { try? FileManager.default.removeItem(at: url) } }
+        var data = Data((0..<200_000).map { UInt8(truncatingIfNeeded: $0) })
+        try data.write(to: a); try data.write(to: b)
+        XCTAssertTrue(try DeviceReader.same(a, b, control: TransferControl()) { _ in })
+        try (data + [0]).write(to: b); XCTAssertFalse(try DeviceReader.same(a, b, control: TransferControl()) { _ in })
+        try data.dropLast().write(to: b); XCTAssertFalse(try DeviceReader.same(a, b, control: TransferControl()) { _ in })
+        data[150_000] ^= 1
+        try data.write(to: b); XCTAssertFalse(try DeviceReader.same(a, b, control: TransferControl()) { _ in })
+    }
+
+    func testFollow() {
+        func podcast(_ ids: [String]) -> Podcast {
+            Podcast(title: "P", coverURL: nil, episodes: ids.map { PodcastEpisode(id: $0, title: $0, url: URL(string: "https://x/" + $0)!, duration: nil, bytes: nil, announcement: nil) },
+                    feed: URL(string: "https://x")!)
+        }
+        var follow = FollowedPodcast(podcast(["a", "b"]))
+        XCTAssertEqual(follow.update(podcast(["a", "b"]), packed: []), 0)
+        XCTAssertEqual(follow.update(podcast(["a", "b", "c", "d"]), packed: ["d"]), 1)
+        XCTAssertEqual(follow.fresh, ["c"])
+        XCTAssertEqual(follow.update(podcast(["a", "b", "c", "d", "e"]), packed: ["d"]), 1)
+        follow.markPacked(["c"])
+        XCTAssertEqual(follow.fresh, ["e"])
+        follow.markSeen()
+        XCTAssertEqual(follow.update(podcast(["a", "b", "c", "e"]), packed: ["c"]), 0)
+    }
+
     func testUnsafePaths() {
         for bad in ["../a", "/a", "a/../b", "a//b", "a\\b", ""] { XCTAssertFalse(isSafePath(bad), bad) }
         XCTAssertTrue(isSafePath("rf/000/ABCDEF12"))

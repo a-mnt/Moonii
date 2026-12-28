@@ -1,11 +1,10 @@
-import AppKit
 import SwiftUI
 
 /// Dessin de la page Transferts : la boîte qui reçoit le pack est devant, l'autre derrière.
 /// Le halo s'éclaire avec la progression.
 struct BoxesView: View {
     let glow: Double
-    let cover: NSImage?
+    let cover: PlatformImage?
     var lunii = false
 
     var body: some View {
@@ -27,14 +26,14 @@ struct BoxesView: View {
 /// La Flam, avec la pochette du pack à la place de l'image de son écran.
 private struct FlamDrawing: View {
     let height: CGFloat
-    let cover: NSImage?
+    let cover: PlatformImage?
     private var width: CGFloat { height * 0.69 }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             BoxImage(lunii: false).frame(width: width, height: height)
             if let cover {
-                Image(nsImage: cover).resizable().aspectRatio(contentMode: .fill)
+                Image(platform: cover).resizable().aspectRatio(contentMode: .fill)
                     .frame(width: width * 0.673, height: height * 0.353)
                     .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     .offset(x: width * 0.167, y: height * 0.103)
@@ -47,7 +46,7 @@ private struct FlamDrawing: View {
 /// Dessin de la page Créations : un son devient un pack, avec sa pochette.
 struct MakingView: View {
     let glow: Double
-    let cover: NSImage?
+    let cover: PlatformImage?
     private static let wave: [CGFloat] = [14, 30, 52, 38, 62, 44, 24, 48, 30, 14]
     private let edge = Color(hex: 0xB87F00)
 
@@ -100,13 +99,13 @@ private struct Halo: View {
 
 /// Pochette dans son cadre sombre, ou une lune étoilée.
 private struct Picture: View {
-    let cover: NSImage?
+    let cover: PlatformImage?
     let width, height: CGFloat
     var body: some View {
         ZStack {
             Palette.ink
             if let cover {
-                Image(nsImage: cover).resizable().aspectRatio(contentMode: .fill).frame(width: width - 8, height: height - 8)
+                Image(platform: cover).resizable().aspectRatio(contentMode: .fill).frame(width: width - 8, height: height - 8)
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             } else {
                 Image(systemName: "moon.stars.fill").font(.ui(28)).foregroundStyle(Palette.lamp)

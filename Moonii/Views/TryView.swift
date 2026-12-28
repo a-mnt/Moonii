@@ -1,4 +1,3 @@
-import AppKit
 import AVFoundation
 import MooniiCore
 import SwiftUI
@@ -93,7 +92,7 @@ struct TryView: View {
             }
         }
         .padding(22)
-        .frame(width: 560, height: 600)
+        .sheetSize(560, 600)
         .font(.ui(13))
         .foregroundStyle(Palette.ink)
         .tint(Palette.strong)
@@ -113,11 +112,11 @@ struct TryView: View {
         VStack(spacing: 10) {
             ZStack {
                 Color.black
-                if let image = player.step?.image.flatMap(NSImage.init(data:)) { Image(nsImage: image).resizable() } else {
+                if let image = player.step?.image.flatMap(PlatformImage.init(data:)) { Image(platform: image).resizable() } else {
                     Image(systemName: "speaker.wave.2.fill").font(.ui(44)).foregroundStyle(Palette.lamp)
                 }
             }
-            .frame(width: 320, height: 240)
+            .frame(width: Machine.isPhone ? 280 : 320, height: Machine.isPhone ? 210 : 240)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .accessibilityLabel("Écran : " + (player.step?.name ?? ""))
             Text(player.step?.name ?? "").fontWeight(.semibold).lineLimit(1).foregroundStyle(.white)
@@ -182,11 +181,48 @@ struct RenameView: View {
             }
         }
         .padding(22)
-        .frame(width: 440)
+        .sheetSize(440)
         .font(.ui(13))
         .foregroundStyle(Palette.ink)
         .background(Palette.soft)
         .preferredColorScheme(.light)
         .onAppear { name = item.title }
+    }
+}
+
+/// Nom d'un dossier de l'audiothèque.
+struct FolderNameView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let item: FolderNaming
+    @State private var name = ""
+
+    private var blank: Bool { name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private func save() {
+        guard !blank else { return }
+        model.name(item, name)
+        dismiss()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(item.folder == nil ? "Nouveau dossier" : "Renommer le dossier").font(.ui(20, .bold)).accessibilityAddTraits(.isHeader)
+            TextField("Nom du dossier", text: $name).modifier(FieldStyle()).onSubmit(save)
+            Text(item.packs.isEmpty ? "Les dossiers rangent l'audiothèque de Moonii. Ils n'apparaissent pas sur la boîte."
+                 : (item.packs.count == 1 ? "« \(model.title(item.packs[0])) » y sera rangé." : "\(item.packs.count) packs y seront rangés."))
+                .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Annuler") { dismiss() }.buttonStyle(SoftButton(fill: .white)).keyboardShortcut(.cancelAction)
+                Button(item.folder == nil ? "Créer" : "Renommer", action: save).buttonStyle(LampButton()).keyboardShortcut(.defaultAction).disabled(blank)
+            }
+        }
+        .padding(22)
+        .sheetSize(440)
+        .font(.ui(13))
+        .foregroundStyle(Palette.ink)
+        .background(Palette.soft)
+        .preferredColorScheme(.light)
+        .onAppear { name = item.folder?.name ?? "" }
     }
 }

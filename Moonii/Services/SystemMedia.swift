@@ -1,9 +1,13 @@
+#if canImport(AppKit)
 import AppKit
+#else
+import UIKit
+#endif
 import AVFoundation
 import ImageIO
 import MooniiCore
 
-/// Images, son et voix avec les outils de macOS.
+/// Images, son et voix avec les outils du système.
 struct SystemMedia: PackMedia {
     /// Débit des MP3 convertis, en kbit/s.
     var kbps = AudioQuality.standard.kbps
@@ -33,8 +37,12 @@ struct SystemMedia: PackMedia {
     }
 
     private static func png(_ context: CGContext) throws -> Data {
-        guard let image = context.makeImage(),
-              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+        #if canImport(AppKit)
+        let made = context.makeImage().flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+        #else
+        let made = context.makeImage().flatMap { UIImage(cgImage: $0).pngData() }
+        #endif
+        guard let data = made else {
             throw MooniiError("Une image n'a pas pu être enregistrée.")
         }
         return data
@@ -66,20 +74,37 @@ struct SystemMedia: PackMedia {
         var string = NSAttributedString(string: text)
         var bounds = CGRect.zero
         while true {
-            let font = NSFont(name: "Arial-BoldMT", size: size) ?? NSFont.boldSystemFont(ofSize: size)
-            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white, .paragraphStyle: style]
+            #if canImport(AppKit)
+            let font = NSFont(name: "Arial-BoldMT", size: size) ?? NSFont.boldSystemFont(ofSize: size), white = NSColor.white
+            #else
+            let font = UIFont(name: "Arial-BoldMT", size: size) ?? UIFont.boldSystemFont(ofSize: size), white = UIColor.white
+            #endif
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: white, .paragraphStyle: style]
             string = NSAttributedString(string: text, attributes: attributes)
             bounds = string.boundingRect(with: CGSize(width: box.width, height: 10_000), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
             let widest = text.split(separator: " ").map { NSAttributedString(string: String($0), attributes: attributes).size().width }.max() ?? 0
             if size <= 9 || (bounds.height <= box.height && widest <= box.width) { break }
             size -= 1
         }
+        let height = min(box.height, bounds.height)
+        #if canImport(AppKit)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        let height = min(box.height, bounds.height)
         string.draw(with: CGRect(x: box.minX, y: box.midY - height / 2, width: box.width, height: height),
                     options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
         NSGraphicsContext.restoreGraphicsState()
+        #else
+        // UIKit écrit de haut en bas : on retourne le dessin le temps du texte.
+        let whole = CGFloat(context.height)
+        context.saveGState()
+        context.translateBy(x: 0, y: whole)
+        context.scaleBy(x: 1, y: -1)
+        UIGraphicsPushContext(context)
+        string.draw(with: CGRect(x: box.minX, y: whole - box.midY - height / 2, width: box.width, height: height),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        UIGraphicsPopContext()
+        context.restoreGState()
+        #endif
     }
 
     func titleScreen(_ text: String) throws -> Data {
@@ -184,6 +209,7 @@ struct SystemMedia: PackMedia {
     // MARK: Voix
 
     func announce(_ text: String, voice: String, to target: URL) throws -> Bool {
+        #if canImport(AppKit)
         let spoken = target.deletingPathExtension().appendingPathExtension("aiff")
         defer { try? FileManager.default.removeItem(at: spoken) }
         let say = Process()
@@ -193,6 +219,11 @@ struct SystemMedia: PackMedia {
         try say.run()
         say.waitUntilExit()
         guard say.terminationStatus == 0 else { return false }
+        #else
+        let spoken = target.deletingPathExtension().appendingPathExtension("caf")
+        defer { try? FileManager.default.removeItem(at: spoken) }
+        guard try SpeechFile.write(text, voice: voice, pace: pace, to: spoken) else { return false }
+        #endif
         try audio(from: spoken, to: target, control: TransferControl()) { _ in }
         return true
     }
@@ -216,6 +247,7 @@ enum SpeechPace: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+#if canImport(AppKit)
 /// Voix françaises installées sur ce Mac.
 @MainActor
 final class Voices {
@@ -266,3 +298,97 @@ final class Voices {
         player = say
     }
 }
+#else
+/// Voix françaises installées sur cet iPad.
+@MainActor
+final class Voices {
+    static let shared = Voices()
+    /// Voix française par défaut. Sur iPad, les apps n'ont pas accès aux voix de Siri.
+    nonisolated static let system = ""
+
+    let names: [String]
+    private let player = AVSpeechSynthesizer()
+
+    private init() {
+        var known = Set<String>()
+        names = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("fr") }.map(\.name).filter { known.insert($0).inserted }.sorted()
+    }
+
+    /// Dernier choix, s'il existe encore. nil : petit son, sans voix.
+    var preferred: String? {
+        guard let saved = UserDefaults.standard.string(forKey: "voix") else { return names.first { $0.hasPrefix("Thomas") } ?? Self.system }
+        if saved == "aucune" { return nil }
+        return names.contains(saved) ? saved : Self.system
+    }
+    func remember(_ voice: String?) { UserDefaults.standard.set(voice ?? "aucune", forKey: "voix") }
+
+    func quiet() { player.stopSpeaking(at: .immediate) }
+
+    func preview(_ text: String, voice: String, pace: SpeechPace = .saved) {
+        quiet()
+        AudioPlayer.shared.stop()
+        player.speak(Self.utterance(text, voice: voice, pace: pace))
+    }
+
+    /// Entre deux versions d'une même voix, la meilleure.
+    nonisolated static func utterance(_ text: String, voice: String, pace: SpeechPace) -> AVSpeechUtterance {
+        let spoken = AVSpeechUtterance(string: text)
+        spoken.voice = AVSpeechSynthesisVoice.speechVoices().filter { $0.name == voice && $0.language.hasPrefix("fr") }
+            .max { $0.quality.rawValue < $1.quality.rawValue } ?? AVSpeechSynthesisVoice(language: "fr-FR")
+        switch pace {
+        case .slow: spoken.rate = 0.42
+        case .normal: spoken.rate = AVSpeechUtteranceDefaultSpeechRate
+        case .fast: spoken.rate = 0.56
+        }
+        return spoken
+    }
+}
+
+/// Écrit une annonce dans un fichier son. À appeler hors du fil principal : l'appel attend la fin de la lecture.
+final class SpeechFile: @unchecked Sendable {
+    private let synthesizer = AVSpeechSynthesizer()
+    private let lock = NSLock()
+    private let ended = DispatchSemaphore(value: 0)
+    private var file: AVAudioFile?
+    private var problem: Error?
+    private var closed = false
+    private var frames = 0
+
+    /// false : la voix n'a rien produit.
+    static func write(_ text: String, voice: String, pace: SpeechPace, to url: URL) throws -> Bool {
+        let writer = SpeechFile()
+        DispatchQueue.main.async {
+            writer.synthesizer.write(Voices.utterance(text, voice: voice, pace: pace)) { buffer in writer.receive(buffer, url) }
+        }
+        let late = writer.ended.wait(timeout: .now() + 60) == .timedOut
+        writer.close()
+        if let problem = writer.problem { throw problem }
+        if late { DispatchQueue.main.async { writer.synthesizer.stopSpeaking(at: .immediate) } }
+        return !late && writer.frames > 0
+    }
+
+    /// Un morceau vide marque la fin.
+    private func receive(_ buffer: AVAudioBuffer, _ url: URL) {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed else { return }
+        guard let sound = buffer as? AVAudioPCMBuffer, sound.frameLength > 0 else { ended.signal(); return }
+        do {
+            if file == nil {
+                file = try AVAudioFile(forWriting: url, settings: sound.format.settings, commonFormat: sound.format.commonFormat, interleaved: sound.format.isInterleaved)
+            }
+            try file?.write(from: sound)
+            frames += Int(sound.frameLength)
+        } catch {
+            problem = error
+            ended.signal()
+        }
+    }
+
+    /// Referme le fichier pour qu'il soit complet sur le disque.
+    private func close() {
+        lock.lock(); defer { lock.unlock() }
+        closed = true
+        file = nil
+    }
+}
+#endif

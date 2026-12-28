@@ -227,7 +227,8 @@ public class StoryDevice: @unchecked Sendable {
                 if let thumbnail { try zip.add("_thumbnail.png", thumbnail) }
             }
             try zip.finish()
-            if fm.fileExists(atPath: target.path) { _ = try fm.replaceItemAt(target, withItemAt: partial) } else { try fm.moveItem(at: partial, to: target) }
+            // Remplace d'un coup une copie précédente du même nom.
+            guard rename(partial.path, target.path) == 0 else { throw MooniiError("Impossible d'enregistrer « \(title) » : \(String(cString: strerror(errno))).") }
         } catch {
             try? fm.removeItem(at: partial)
             throw error
@@ -240,7 +241,8 @@ public class StoryDevice: @unchecked Sendable {
 
     /// Copie l'histoire dans un dossier provisoire, puis la met en place d'un coup :
     /// une annulation ou un câble débranché ne laisse jamais d'histoire incomplète dans le menu.
-    public func install(_ story: PreparedStory, replacing: Bool, control: TransferControl,
+    /// Chaque fichier est relu sur la boîte et comparé à l'original avant la mise en place : `verifying` suit cette étape, en octets.
+    public func install(_ story: PreparedStory, replacing: Bool, control: TransferControl, verifying: (Int, Int) -> Void = { _, _ in },
                         progress: (CopyProgress) -> Void) throws {
         try check(story)
         if try !replacing && contains(story.uuid) { throw MooniiError("« \(story.title) » est déjà sur la boîte.") }
@@ -265,9 +267,27 @@ public class StoryDevice: @unchecked Sendable {
                 done += file.size
             }
             try control.checkpoint()
+            var checked = 0
+            verifying(0, story.totalBytes)
             for file in story.files {
-                let size = try fm.attributesOfItem(atPath: staging.appendingPathComponent(file.path).path)[.size] as? NSNumber
-                guard size?.intValue == file.size else { throw MooniiError("La copie de « \(file.label) » est incomplète. Relancez le transfert.") }
+                let target = staging.appendingPathComponent(file.path)
+                func same() throws -> Bool {
+                    do {
+                        return try DeviceReader.same(file.source, target, control: control) { verifying(checked + $0, story.totalBytes) }
+                    } catch let fault as DeviceReader.Fault {
+                        errno = fault.code
+                        throw DeviceWriter.failure(file.label, "relu")
+                    }
+                }
+                if try !same() {
+                    // Une deuxième chance : l'erreur vient souvent d'un faux contact passager.
+                    try DeviceWriter.copy(file.source, to: target, control: control) { _ in }
+                    DeviceWriter.removeSidecar(of: target)
+                    guard try same() else {
+                        throw MooniiError("La boîte a mal enregistré « \(file.label) », deux fois de suite. L'histoire n'a pas été ajoutée. Testez la connexion depuis la page de la boîte.")
+                    }
+                }
+                checked += file.size
             }
             try activate(story.uuid, from: staging)
         } catch {
@@ -305,13 +325,13 @@ public struct CopyProgress: Sendable {
 
 /// Écritures sur la boîte sans passer par le cache de macOS, pour que la progression soit réelle.
 enum DeviceWriter {
-    static func failure(_ what: String) -> MooniiError {
+    static func failure(_ what: String, _ action: String = "écrit") -> MooniiError {
         switch errno {
         case ENOSPC: MooniiError("La boîte est pleine.")
         case ENXIO, EIO, ENOENT, ENODEV: MooniiError("La boîte ne répond plus. Vérifiez le câble USB.")
         case EROFS: MooniiError("La boîte est en lecture seule. Éjectez-la puis rebranchez-la.")
-        case EACCES, EPERM: MooniiError("macOS refuse l'accès à la boîte. Autorisez Moonii dans Réglages Système, Confidentialité et sécurité, Fichiers et dossiers.")
-        default: MooniiError("\(what) n'a pas pu être écrit (\(String(cString: strerror(errno)))).")
+        case EACCES, EPERM: MooniiError("\(Machine.system) refuse l'accès à la boîte. Pour l'autoriser, \(Machine.filesSetting).")
+        default: MooniiError("\(what) n'a pas pu être \(action) (\(String(cString: strerror(errno)))).")
         }
     }
 

@@ -52,6 +52,9 @@ public enum StoryPreparer {
 
     public static func open(_ url: URL, work: URL) throws -> StoryArchive {
         guard url.pathExtension.lowercased() == "7z" else { return try ZipReader(url) }
+        #if os(iOS)
+        throw MooniiError("Les packs .7z ne s'ouvrent pas \(Machine.on). Ouvrez-le avec Moonii sur un Mac, ou refaites-le en .zip.")
+        #else
         let folder = work.appendingPathComponent("7z")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let tar = Process()
@@ -62,6 +65,7 @@ public enum StoryPreparer {
         tar.waitUntilExit()
         guard tar.terminationStatus == 0 else { throw MooniiError("Ce fichier 7z est illisible ou incomplet.") }
         return try DirectoryArchive(folder)
+        #endif
     }
 
     public static func displayTitle(_ url: URL) -> String { title(of: url) }

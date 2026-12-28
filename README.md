@@ -2,21 +2,21 @@
 
 # Moonii
 
-Application Mac pour créer des packs d'histoires, à partir de podcasts ou de vos MP3, et les copier sur une Flam ou une Lunii.
+Application Mac, iPhone et iPad pour créer des packs d'histoires, à partir de podcasts ou de vos MP3, et les copier sur une Flam ou une Lunii.
 
-**macOS 26 ou plus récent · français · licence GPL v3**
+**macOS 26, iOS 26 ou iPadOS 26, ou plus récent · français · licence GPL v3**
 
 > [!WARNING]
 > Moonii est un projet jeune. Avant le premier essai, copiez tout le contenu de votre boîte sur votre Mac, fichiers cachés compris (⌘⇧. dans le Finder).
 
 ## Ce que fait Moonii
 
-- **Podcasts** : collez un lien Apple Podcasts ou un flux RSS, choisissez les épisodes, leur ordre et leur titre.
+- **Podcasts** : collez un lien Apple Podcasts ou un flux RSS, choisissez les épisodes, leur ordre et leur titre. Suivez une émission pour voir les épisodes qui ne sont pas encore dans un pack.
 - **MP3** : déposez vos fichiers ou un dossier, écoutez-les, regroupez-les en blocs.
 - **Annonces vocales** : voix du Mac, texte lu différent du titre, ou votre propre voix au micro.
 - **Audiothèque** : tous vos packs au même endroit, à modifier, essayer ou copier quand vous voulez.
 - **Simulateur** : parcourez un pack avec les mêmes boutons que la boîte, avant de le copier.
-- **Gestion de la boîte** : ordre, masquage, mode nuit, suppression, copie d'une histoire vers le Mac.
+- **Gestion de la boîte** : ordre, masquage, mode nuit, suppression, sauvegarde d'une histoire ou de toute la boîte, test de la connexion.
 - **Suivi** : étapes, débit, temps écoulé et restant pour chaque création et chaque transfert, avec pause et annulation.
 
 ## Boîtes prises en charge
@@ -45,9 +45,17 @@ Moonii vérifie une fois par jour si une nouvelle version est publiée ici, et v
 
 ## Comment votre boîte est protégée
 
-- Une histoire est copiée dans un dossier provisoire, vérifiée, puis mise en place d'un coup. Une annulation ou un câble débranché ne laisse pas d'histoire incomplète dans le menu.
+- Une histoire est copiée dans un dossier provisoire, relue et comparée à l'original, puis mise en place d'un coup. Une annulation ou un câble débranché ne laisse pas d'histoire incomplète dans le menu.
 - La liste des histoires est sauvegardée sur le Mac à chaque branchement et avant chaque copie.
 - Si cette liste est absente ou abîmée, Moonii refuse d'écrire.
+
+## Sur iPhone et iPad
+
+Ces versions sont nouvelles et se compilent avec Xcode. Il faut un appareil avec prise USB-C : iPhone 15 ou plus récent, ou iPad équivalent.
+
+- La première fois, touchez « Choisir la boîte », puis LUNII ou FLAM, et « Ouvrir ». Le système n'ouvre un disque qu'après ce choix.
+- Gardez Moonii à l'écran pendant une création ou un transfert.
+- Les packs `.7z` et les voix de Siri ne sont pas disponibles sur iPhone et iPad.
 
 ## Compiler
 
@@ -55,13 +63,13 @@ Il faut macOS 26 et Xcode 26. Rien d'autre à installer.
 
 1. Ouvrez `Moonii.xcodeproj`.
 2. Dans l'onglet Signing & Capabilities, choisissez votre équipe si Xcode le demande.
-3. Lancez avec ⌘R.
+3. À côté du nom du projet, choisissez « My Mac », votre iPhone ou votre iPad, puis lancez avec ⌘R.
 
-`creer-dmg.command` fabrique le fichier d'installation. Les tests du moteur se lancent avec `swift test` dans `Packages/MooniiCore`.
+`creer-dmg.command` fabrique le fichier d'installation pour Mac, et `creer-ipa.command` celui pour iPhone et iPad. Le `.ipa` signé ne s'installe que sur vos appareils enregistrés ; `./creer-ipa.command --sans-signature` en fait un à signer soi-même. Les tests du moteur se lancent avec `swift test` dans `Packages/MooniiCore`.
 
 | Dossier | Contenu |
 | --- | --- |
-| `Moonii` | Interface SwiftUI et services macOS (image, son, voix) |
+| `Moonii` | Interface SwiftUI et services macOS, iOS et iPadOS (image, son, voix) |
 | `Packages/MooniiCore` | Moteur sans interface : boîtes, formats, podcasts, progression, et ses tests |
 
 ## Origine et licences

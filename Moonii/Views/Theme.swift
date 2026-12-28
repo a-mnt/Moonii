@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 extension Color {
@@ -8,7 +7,7 @@ extension Color {
 }
 
 extension Font {
-    static func ui(_ size: CGFloat, _ weight: Font.Weight? = nil) -> Font { .system(size: size * TextScale.saved.factor, weight: weight) }
+    static func ui(_ size: CGFloat, _ weight: Font.Weight? = nil) -> Font { .system(size: size * TextScale.saved.factor * Metrics.text, weight: weight) }
 }
 
 /// Palette de Moonii, construite autour de #379792.
@@ -41,7 +40,7 @@ struct SoftButton: ButtonStyle {
             .lineLimit(1)
             .foregroundStyle(text)
             .padding(.horizontal, 14)
-            .frame(minHeight: 32)
+            .frame(minHeight: Metrics.button)
             .background(fill, in: Capsule())
             .contentShape(Capsule())
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
@@ -59,7 +58,7 @@ struct LampButton: ButtonStyle {
             .lineLimit(1)
             .foregroundStyle(Palette.ink)
             .padding(.horizontal, 18)
-            .frame(maxWidth: wide ? .infinity : nil, minHeight: wide ? 40 : 36)
+            .frame(maxWidth: wide ? .infinity : nil, minHeight: wide ? Metrics.lamp + 4 : Metrics.lamp)
             .background(Palette.lamp, in: Capsule())
             .contentShape(Capsule())
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.8 : 1)
@@ -85,28 +84,49 @@ struct PageHeader<Actions: View>: View {
     let subtitle: String
     let symbol: String
     @ViewBuilder let actions: Actions
+    @Environment(\.slim) private var slim
 
     var body: some View {
-        HStack(spacing: 14) {
-            Glyph(name: symbol, size: Glyph.isBox(symbol) ? 38 : 26)
-                .foregroundStyle(Palette.ink)
-                .frame(width: 44, height: 44)
-                .background(Glyph.isBox(symbol) ? Palette.soft : Palette.lamp, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.ui(20, .bold)).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
-                Text(subtitle).foregroundStyle(Palette.muted)
+        if slim {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    icon
+                    names
+                    Spacer(minLength: 0)
+                }
+                FlowLayout { actions }
             }
-            .lineLimit(1)
-            .fixedSize()
-            Spacer(minLength: 0)
-            actions
+            .padding(12)
+            .card()
+        } else {
+            HStack(spacing: 14) {
+                icon
+                names.fixedSize()
+                Spacer(minLength: 0)
+                actions
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, 16)
+            .frame(height: 68)
+            .card()
+            .movesWindow()
         }
-        .padding(.leading, 12)
-        .padding(.trailing, 16)
-        .frame(height: 68)
-        .card()
-        .gesture(WindowDragGesture())
+    }
+
+    private var icon: some View {
+        Glyph(name: symbol, size: Glyph.isBox(symbol) ? 38 : 26)
+            .foregroundStyle(Palette.ink)
+            .frame(width: 44, height: 44)
+            .background(Glyph.isBox(symbol) ? Palette.soft : Palette.lamp, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
+    private var names: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.ui(20, .bold)).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
+            Text(subtitle).foregroundStyle(Palette.muted)
+        }
+        .lineLimit(1)
     }
 }
 
@@ -132,14 +152,14 @@ struct Bar: View {
 
 /// Pochette d'une histoire, ou un dessin neutre si elle est inconnue.
 struct CoverView: View {
-    let image: NSImage?
+    let image: PlatformImage?
     var size: CGFloat = 42
     var faded = false
 
     var body: some View {
         Group {
             if let image {
-                Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                Image(platform: image).resizable().aspectRatio(contentMode: .fill)
             } else {
                 ZStack {
                     Palette.soft
@@ -161,11 +181,16 @@ struct RoundIcon: View {
     let label: String
     var fill = Palette.soft
     var tint = Palette.ink
-    var size: CGFloat = 28
+    var size: CGFloat = Metrics.icon
     let action: () -> Void
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.menuLines) private var menuLines
 
     var body: some View {
+        if menuLines { Button(action: action) { Label(label, systemImage: symbol) } } else { icon }
+    }
+
+    private var icon: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size * 0.43, weight: .semibold))

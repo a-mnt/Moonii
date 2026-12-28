@@ -12,18 +12,25 @@ struct LocalAudio: Codable, Identifiable, Equatable, Sendable {
     var announcement: Announcement?
 }
 
+struct SavedStory: Codable, Sendable {
+    let id: UUID
+    let title: String
+}
+
 enum JobSource: Codable, Sendable {
     case podcast([PodcastEpisode])
     case files([LocalAudio])
     case pack(URL)
     /// Histoire à copier depuis une boîte (numéro de série, identifiant).
     case story(String, UUID)
+    /// Sauvegarde de plusieurs histoires d'une boîte (numéro de série).
+    case box(String, [SavedStory])
 
     var count: Int {
         switch self {
         case .podcast(let list): list.count
         case .files(let list): list.count
-        case .pack, .story: 0
+        case .pack, .story, .box: 0
         }
     }
 
@@ -31,7 +38,7 @@ enum JobSource: Codable, Sendable {
         switch self {
         case .podcast: .podcast
         case .files: .files
-        case .pack, .story: .pack
+        case .pack, .story, .box: .pack
         }
     }
 }
@@ -80,6 +87,12 @@ final class TransferJob: Identifiable {
     let sendTo: JobTarget?
     var state = JobState.waiting
     var summary = ""
+    /// Page de création telle qu'elle était au lancement, pour la reprendre. En texte, comme les autres chemins enregistrés : `Storage.followMove` le corrige.
+    var draft: String?
+    /// Flux du podcast, pour retenir quels épisodes sont dans un pack.
+    var feed: URL?
+    /// Dossier de l'audiothèque où ranger le pack créé.
+    var folder: UUID?
     /// Pack déjà fabriqué : une nouvelle tentative ne le refait pas.
     var builtPack: URL?
     private(set) var control = TransferControl()
@@ -99,17 +112,21 @@ final class TransferJob: Identifiable {
         let title: String, source: JobSource, target: JobTarget, cover: Data?, menu: MenuDisplay, blocks: [PackBlock], extras: PackExtras
         let voice: String?, pace: SpeechPace, quality: Int, expectedBytes: Int, expectedDuration: TimeInterval
         let replacing: Bool, sendTo: JobTarget?, state: JobState, builtPack: URL?
+        let draft: String?, feed: URL?, folder: UUID?
     }
     var saved: Saved {
         Saved(title: title, source: source, target: target, cover: cover, menu: menu, blocks: blocks, extras: extras, voice: voice, pace: pace,
               quality: quality.rawValue, expectedBytes: expectedBytes, expectedDuration: expectedDuration, replacing: replacing, sendTo: sendTo,
-              state: state, builtPack: builtPack)
+              state: state, builtPack: builtPack, draft: draft, feed: feed, folder: folder)
     }
     convenience init(_ s: Saved) {
         self.init(title: s.title, source: s.source, target: s.target, cover: s.cover, menu: s.menu, voice: s.voice, blocks: s.blocks, extras: s.extras,
                   expectedBytes: s.expectedBytes, expectedDuration: s.expectedDuration, replacing: s.replacing, sendTo: s.sendTo,
                   quality: AudioQuality(rawValue: s.quality) ?? .saved, pace: s.pace)
         builtPack = s.builtPack
+        draft = s.draft
+        feed = s.feed
+        folder = s.folder
         // Rien ne repart tout seul au lancement : la boîte n'est peut-être pas là.
         state = s.state == .running || s.state == .waiting ? .cancelled("Interrompu à la fermeture de Moonii.") : s.state
     }
@@ -120,7 +137,13 @@ final class TransferJob: Identifiable {
         switch source {
         case .files(let items): own = items.flatMap(\.files)
         case .podcast(let episodes): own = episodes.compactMap { $0.announcement?.audio }
-        case .pack, .story: break
+        case .pack, .story, .box: break
+        }
+        // La page gardée peut utiliser des images d'origine que le pack n'a pas reprises.
+        if let draft {
+            let page: PackDraft = if case .podcast = source { PodcastDraft() } else { FilesDraft() }
+            page.apply(Data(draft.utf8))
+            own += page.usedFiles
         }
         return own + blocks.flatMap { [$0.look?.image, $0.look?.audio, $0.question?.image, $0.question?.audio, $0.announcement?.audio] }.compactMap { $0 }
             + extras.files
@@ -133,9 +156,9 @@ final class TransferJob: Identifiable {
     var heading: String {
         switch target {
         case .box(_, let model): "\(title), vers \(model)"
-        case .file: "\(title), en fichier sur ce Mac"
+        case .file: "\(title), en fichier " + Machine.onThis
         case .library:
-            if case .story = source { "\(title), vers l'audiothèque" } else if case .box(_, let model)? = sendTo { "\(title), puis transfert vers \(model)" } else { title }
+            if case .box = source { title } else if case .story = source { "\(title), vers l'audiothèque" } else if case .box(_, let model)? = sendTo { "\(title), puis transfert vers \(model)" } else { title }
         }
     }
     var copyEstimate: TimeInterval { Double(expectedBytes) / Speeds.copy }
@@ -151,10 +174,10 @@ final class TransferJob: Identifiable {
             case .files(let files):
                 steps = [(.convert, expectedDuration / Speeds.convert), (.voice, Double(files.count + 1) * 0.8)]
             case .pack: break
-            case .story: steps = [(.save, copyEstimate / 3)]
+            case .story, .box: steps = [(.save, copyEstimate / 3)]
             }
         }
-        if case .box = target { steps = [(.prepare, 3), (.copy, copyEstimate)] }
+        if case .box = target { steps = [(.prepare, 3), (.copy, copyEstimate), (.verify, copyEstimate / 4)] }
         monitor = JobMonitor(control: control, estimates: steps)
     }
 }
