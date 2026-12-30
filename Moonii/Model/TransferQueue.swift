@@ -79,14 +79,15 @@ final class TransferQueue {
         Awake.begin()
         #endif
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: kind == .creation ? "Création d'un pack" : "Transfert vers la boîte à histoires")
-        let worker = JobWorker(title: job.title, source: job.source, target: job.target, cover: job.cover, menu: job.menu, voice: job.voice,
+        var worker = JobWorker(title: job.title, source: job.source, target: job.target, cover: job.cover, menu: job.menu, voice: job.voice,
                                replacing: job.replacing, builtPack: job.builtPack, duration: job.expectedDuration, kbps: job.quality.kbps, blocks: job.blocks, extras: job.extras, pace: job.pace, device: device,
                                known: app.known(job), stored: app.stored(job),
                                monitor: job.monitor, control: job.control)
-        let work = FileManager.default.temporaryDirectory.appendingPathComponent("Moonii-" + job.id.uuidString)
+        worker.levels = job.levels
+        let ready = worker, work = FileManager.default.temporaryDirectory.appendingPathComponent("Moonii-" + job.id.uuidString)
         DispatchQueue.global(qos: .userInitiated).async {
             var built: [URL] = []
-            let result = Result { try worker.run(work: work, built: { built.append($0) }) }
+            let result = Result { try ready.run(work: work, built: { built.append($0) }) }
             try? FileManager.default.removeItem(at: work)
             let packs = built
             DispatchQueue.main.async { MainActor.assumeIsolated { self.complete(job, result, packs: packs) } }
@@ -165,6 +166,8 @@ struct JobWorker: @unchecked Sendable {
     let kbps: Int
     let blocks: [PackBlock]
     let extras: PackExtras
+    /// Même volume partout, à la création seulement : un pack prêt se copie tel quel.
+    var levels = false
     private var media: SystemMedia { SystemMedia(kbps: kbps, pace: pace) }
 
     init(title: String, source: JobSource, target: JobTarget, cover: Data?, menu: MenuDisplay, voice: String?, replacing: Bool, builtPack: URL?,
@@ -285,9 +288,28 @@ struct JobWorker: @unchecked Sendable {
 
     private func create(work: URL) throws -> URL {
         var episodes: [PackEpisode] = []
+        /// Durée gardée, pour répartir la progression et vérifier la coupe.
+        func kept(_ title: String, _ clip: SoundClip?, _ seconds: TimeInterval) throws -> TimeInterval {
+            guard let clip, !clip.isEmpty else { return seconds }
+            guard let part = clip.range(in: seconds) else { throw MooniiError("« \(title) » est plus courte que ce que vous coupez au début et à la fin.") }
+            return part.end - part.start
+        }
         switch source {
-        case .podcast(let list): episodes = try download(list)
-        case .files(let list): episodes = list.map { PackEpisode(title: $0.title, audio: $0.url, duration: $0.duration, look: $0.look, announcement: $0.announcement) }
+        case .podcast(let list):
+            let seconds = try download(list.map { Remote(url: $0.url, title: $0.title, weight: $0.duration ?? 600) })
+            episodes = try list.map { episode in
+                PackEpisode(title: episode.title, audio: Storage.episodeFile(episode.url), duration: try kept(episode.title, episode.clip, seconds[episode.url] ?? 600),
+                            announcement: episode.announcement, clip: episode.clip)
+            }
+        case .files(let list):
+            let remote = list.filter(\.isRemote).map { Remote(url: $0.url, title: $0.title, weight: $0.duration) }
+            let seconds = remote.isEmpty ? [:] : try download(remote)
+            episodes = try list.map { item in
+                // Pour un chapitre, la fin est déjà connue. Sinon, la durée réelle du fichier compte.
+                let length = item.clip?.to ?? seconds[item.url] ?? item.duration
+                return PackEpisode(title: item.title, audio: item.isRemote ? Storage.episodeFile(item.url) : item.url, duration: try kept(item.title, item.clip, length),
+                                   look: item.look, announcement: item.announcement, clip: item.clip)
+            }
         case .pack, .story, .box: break
         }
         let result = Storage.packs.appendingPathComponent(
@@ -295,40 +317,47 @@ struct JobWorker: @unchecked Sendable {
         let count = episodes.count
         var stage = JobStage.convert
         try PackBuilder(title: title, episodes: episodes, blocks: blocks, cover: cover, menu: menu, voice: voice, extras: extras)
-            .build(to: result, media: media, work: work, control: control, stage: { stage = $0; monitor.start($0) }, progress: { fraction, name in
+            .build(to: result, media: SystemMedia(kbps: kbps, pace: pace, levels: levels), work: work, control: control, stage: { stage = $0; monitor.start($0) }, progress: { fraction, name in
                 monitor.update(fraction, file: name, left: stage == .convert ? "\(count) épisode\(count > 1 ? "s" : "")" : "")
             })
         Speeds.learn("vitesse.conversion", amount: episodes.reduce(0) { $0 + $1.duration }, seconds: monitor.duration(.convert))
         return result
     }
 
-    private func download(_ list: [PodcastEpisode]) throws -> [PackEpisode] {
+    private struct Remote { let url: URL, title: String, weight: Double }
+
+    /// Télécharge ce qui manque, trois fichiers à la fois. Renvoie la durée réelle de chacun.
+    private func download(_ wanted: [Remote]) throws -> [URL: TimeInterval] {
         monitor.start(.download)
+        var seen = Set<URL>()
+        let list = wanted.filter { seen.insert($0.url).inserted }
         // Les tailles annoncées par les flux sont souvent fausses : chaque épisode pèse selon sa durée.
-        let weights = list.map { $0.duration ?? 600 }, total = weights.reduce(0, +)
-        var before = 0.0, received = 0, out: [PackEpisode] = []
-        for (i, episode) in list.enumerated() {
-            let file = Storage.episodeFile(episode.url)
-            let label = "Épisode \(i + 1) sur \(list.count)"
-            if !FileManager.default.fileExists(atPath: file.path) {
-                var size = 0
-                try Downloader.fetch(episode.url, to: file, control: control) { done, expected in
-                    size = done
-                    let part = expected > 0 ? Double(done) / Double(expected) : 0
-                    monitor.update((before + weights[i] * part) / total, file: episode.title, fileFraction: part, left: label)
-                }
-                received += size
-            }
-            let seconds: TimeInterval
-            do { seconds = try SystemMedia.duration(file) } catch {
-                try? FileManager.default.removeItem(at: file)
-                throw MooniiError("« \(episode.title) » n'est pas un fichier audio lisible. Décochez-le ou réessayez.")
-            }
-            before += weights[i]
-            monitor.update(before / total, file: episode.title, fileFraction: 1, left: label)
-            out.append(PackEpisode(title: episode.title, audio: file, duration: seconds, announcement: episode.announcement))
+        let total = max(1, list.reduce(0) { $0 + $1.weight })
+        var parts = [Double](repeating: 0, count: list.count), sizes = [Int](repeating: 0, count: list.count), seconds: [URL: TimeInterval] = [:]
+        func show(_ i: Int, _ part: Double) {
+            parts[i] = part
+            monitor.update(zip(parts, list).reduce(0) { $0 + $1.0 * $1.1.weight } / total, file: list[i].title, fileFraction: part,
+                           left: "\(seconds.count) épisode\(seconds.count > 1 ? "s" : "") sur \(list.count)")
         }
-        Speeds.learn("vitesse.telechargement", amount: Double(received), seconds: monitor.duration(.download))
-        return out
+        func check(_ i: Int) throws {
+            let file = Storage.episodeFile(list[i].url)
+            do { seconds[list[i].url] = try SystemMedia.duration(file) } catch {
+                try? FileManager.default.removeItem(at: file)
+                throw MooniiError("« \(list[i].title) » n'est pas un fichier audio lisible. Retirez-le ou réessayez.")
+            }
+            show(i, 1)
+        }
+        var missing: [Int] = []
+        for i in list.indices {
+            try control.checkpoint()
+            if FileManager.default.fileExists(atPath: Storage.episodeFile(list[i].url).path) { try check(i) } else { missing.append(i) }
+        }
+        let ranks = missing
+        try Downloader.fetchAll(ranks.map { (list[$0].url, Storage.episodeFile(list[$0].url)) }, control: control, progress: { rank, done, expected in
+            sizes[ranks[rank]] = done
+            show(ranks[rank], expected > 0 ? min(1, Double(done) / Double(expected)) : 0)
+        }, finished: { try check(ranks[$0]) })
+        Speeds.learn("vitesse.telechargement", amount: Double(sizes.reduce(0, +)), seconds: monitor.duration(.download))
+        return seconds
     }
 }

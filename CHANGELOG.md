@@ -13,6 +13,15 @@
 - Pochettes des histoires officielles, et pochettes plus légères en mémoire.
 - « Ranger dans » : choix du dossier de l'audiothèque avant de créer un pack.
 - Les fichiers `.zip`, `.7z` (Mac) et `.pk` s'ouvrent avec Moonii.
+- Titres : choix de la police et des couleurs, pour tout le pack ou titre par titre, avec une proposition de couleurs au hasard. L'aperçu parcourt tous les écrans.
+- Audiothèque : tri et affichage plus visibles.
+- Même volume pour toutes les histoires et leurs annonces.
+- Coupe du début et de la fin, réglée à l'oreille, pour tout le pack ou une seule histoire.
+- Styles de titres enregistrés sous un nom.
+- Livres audio `.m4b` et `.m4a` découpés en chapitres.
+- « Ajouter les nouveaux épisodes » complète un pack créé depuis un podcast.
+- Téléchargement de trois épisodes à la fois.
+- Mac : une boîte vue en USB dont le disque ne s'ouvre pas est signalée, avec les choses à essayer.
 - Une histoire officielle copiée indique la boîte sur laquelle elle peut être remise.
 
 ## 0.2.3

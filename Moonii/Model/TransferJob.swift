@@ -10,6 +10,11 @@ struct LocalAudio: Codable, Identifiable, Equatable, Sendable {
     /// Image et annonce d'origine, pour une histoire reprise d'un pack.
     var look: NodeLook?
     var announcement: Announcement?
+    /// Chapitre d'un livre audio, et coupes au moment de la création. `duration` est celle du chapitre, sans les coupes.
+    var clip: SoundClip?
+    /// Épisode d'un podcast à télécharger (`url` est alors son adresse), pour compléter un pack.
+    var episode: String?
+    var isRemote: Bool { !url.isFileURL }
 }
 
 struct SavedStory: Codable, Sendable {
@@ -93,6 +98,10 @@ final class TransferJob: Identifiable {
     var feed: URL?
     /// Dossier de l'audiothèque où ranger le pack créé.
     var folder: UUID?
+    /// Ramener toutes les histoires au même volume.
+    var levels = SoundLevels.saved
+    /// Coupe appliquée à tout le pack, pour les épisodes ajoutés plus tard.
+    var cut: SoundClip?
     /// Pack déjà fabriqué : une nouvelle tentative ne le refait pas.
     var builtPack: URL?
     private(set) var control = TransferControl()
@@ -112,12 +121,12 @@ final class TransferJob: Identifiable {
         let title: String, source: JobSource, target: JobTarget, cover: Data?, menu: MenuDisplay, blocks: [PackBlock], extras: PackExtras
         let voice: String?, pace: SpeechPace, quality: Int, expectedBytes: Int, expectedDuration: TimeInterval
         let replacing: Bool, sendTo: JobTarget?, state: JobState, builtPack: URL?
-        let draft: String?, feed: URL?, folder: UUID?
+        let draft: String?, feed: URL?, folder: UUID?, levels: Bool?, cut: SoundClip?
     }
     var saved: Saved {
         Saved(title: title, source: source, target: target, cover: cover, menu: menu, blocks: blocks, extras: extras, voice: voice, pace: pace,
               quality: quality.rawValue, expectedBytes: expectedBytes, expectedDuration: expectedDuration, replacing: replacing, sendTo: sendTo,
-              state: state, builtPack: builtPack, draft: draft, feed: feed, folder: folder)
+              state: state, builtPack: builtPack, draft: draft, feed: feed, folder: folder, levels: levels, cut: cut)
     }
     convenience init(_ s: Saved) {
         self.init(title: s.title, source: s.source, target: s.target, cover: s.cover, menu: s.menu, voice: s.voice, blocks: s.blocks, extras: s.extras,
@@ -127,6 +136,8 @@ final class TransferJob: Identifiable {
         draft = s.draft
         feed = s.feed
         folder = s.folder
+        levels = s.levels ?? false
+        cut = s.cut
         // Rien ne repart tout seul au lancement : la boîte n'est peut-être pas là.
         state = s.state == .running || s.state == .waiting ? .cancelled("Interrompu à la fermeture de Moonii.") : s.state
     }
@@ -173,6 +184,8 @@ final class TransferJob: Identifiable {
                          (.voice, Double(episodes.count + 1) * 0.8)]
             case .files(let files):
                 steps = [(.convert, expectedDuration / Speeds.convert), (.voice, Double(files.count + 1) * 0.8)]
+                let remote = files.filter(\.isRemote).reduce(0) { $0 + $1.duration }
+                if remote > 0 { steps.insert((.download, remote * 16_000 / Speeds.download), at: 0) }
             case .pack: break
             case .story, .box: steps = [(.save, copyEstimate / 3)]
             }

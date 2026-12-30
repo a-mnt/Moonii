@@ -11,7 +11,10 @@ public struct PackEpisode: Sendable {
     public let duration: TimeInterval
     public let look: NodeLook?
     public let announcement: Announcement?
-    public init(title: String, audio: URL, duration: TimeInterval, look: NodeLook? = nil, announcement: Announcement? = nil) {
+    /// Partie du fichier à garder, nil pour tout.
+    public let clip: SoundClip?
+    public init(title: String, audio: URL, duration: TimeInterval, look: NodeLook? = nil, announcement: Announcement? = nil, clip: SoundClip? = nil) {
+        self.clip = clip.flatMap { $0.isEmpty ? nil : $0 }
         self.title = title; self.audio = audio; self.duration = duration; self.look = look; self.announcement = announcement
     }
 }
@@ -45,7 +48,11 @@ public struct PackExtras: Codable, Equatable, Sendable {
     public var nightMode: Bool
     /// Annonce personnalisée du nom du pack.
     public var announcement: Announcement?
-    public init(cover: NodeLook? = nil, question: NodeLook? = nil, chained: Bool = false, nightMode: Bool = false, announcement: Announcement? = nil) {
+    /// Police et couleurs des titres. nil : blanc sur noir, en Arial.
+    public var style: PackStyle?
+    public init(cover: NodeLook? = nil, question: NodeLook? = nil, chained: Bool = false, nightMode: Bool = false, announcement: Announcement? = nil,
+                style: PackStyle? = nil) {
+        self.style = style
         self.announcement = announcement
         self.cover = cover; self.question = question; self.chained = chained; self.nightMode = nightMode
     }
@@ -53,12 +60,21 @@ public struct PackExtras: Codable, Equatable, Sendable {
 
 /// Images et voix d'un pack. Les images sont des PNG de 320 × 240.
 public protocol PackMedia: MediaConverting {
-    func coverScreen(cover: Data?, title: String) throws -> Data
-    func titleScreen(_ text: String) throws -> Data
-    func numberScreen(cover: Data?, title: String, label: String) throws -> Data
-    func thumbnail(cover: Data?, title: String) throws -> Data
+    func coverScreen(cover: Data?, title: String, style: TitleStyle) throws -> Data
+    func titleScreen(_ text: String, style: TitleStyle) throws -> Data
+    func numberScreen(cover: Data?, title: String, label: String, style: TitleStyle) throws -> Data
+    func thumbnail(cover: Data?, title: String, style: TitleStyle) throws -> Data
+    /// Une histoire, éventuellement coupée.
+    func story(from source: URL, clip: SoundClip?, to target: URL, control: TransferControl, progress: (Double) -> Void) throws
     /// Annonce vocale en MP3. Renvoie false si aucune voix n'est disponible.
     func announce(_ text: String, voice: String, to target: URL) throws -> Bool
+}
+
+extension PackMedia {
+    public func story(from source: URL, clip: SoundClip?, to target: URL, control: TransferControl, progress: (Double) -> Void) throws {
+        guard clip == nil else { throw MooniiError("Les coupes ne sont pas prises en charge ici.") }
+        try audio(from: source, to: target, control: control, progress: progress)
+    }
 }
 
 /// Fabrique un pack au format STUdio. Portage de `lunii_pack.py` (lunii-podcast-pack, MIT).
@@ -131,6 +147,7 @@ public struct PackBuilder {
         }
         progress(1, title)
 
+        let style = extras.style ?? PackStyle()
         var assets: [(String, Data)] = []
         func image(_ key: String, _ drawn: @autoclosure () throws -> Data) throws -> String {
             let original = looks[key]?.image
@@ -151,13 +168,18 @@ public struct PackBuilder {
                                         "pause": play, "autoplay": play || question]]
             let step = key.hasPrefix("select") ? String(key.dropFirst(6)) : key
             // Marquée aussi quand l'annonce est personnalisée, pour la retrouver en modifiant le pack.
-            if looks[step] != nil || custom[step] != nil { stage[NodeLook.key] = true }
+            if looks[step] != nil || custom[step] != nil {
+                stage[NodeLook.key] = true
+                if image != nil, looks[step]?.image == nil { stage[PackStyle.drawnKey] = true }
+            }
+            if !play, let colors = style.own[step] { stage[PackStyle.colorsKey] = colors.json }
             return stage
         }
 
         let count = episodes.count
-        func screen(_ text: String, _ rank: Int, _ total: Int) throws -> Data {
-            try menu == .title ? media.titleScreen(text) : media.numberScreen(cover: cover, title: title, label: "\(rank + 1)/\(total)")
+        func screen(_ key: String, _ text: String, _ rank: Int, _ total: Int) throws -> Data {
+            try menu == .title ? media.titleScreen(text, style: style.style(key))
+                : media.numberScreen(cover: cover, title: title, label: "\(rank + 1)/\(total)", style: style.style(key))
         }
         // Sans bloc : pochette > épisodes. Avec : pochette > blocs > épisodes du bloc.
         let groups = blocks.isEmpty ? [count] : blocks.map(\.count)
@@ -177,7 +199,7 @@ public struct PackBuilder {
         }
         // La pochette doit rester la première étape du fichier.
         let begin = try entry(blocks.isEmpty ? "menu" : "blocs", "question", home: link("start"), x: 200, y: 0)
-        stages.insert(node("cover", title, try image("cover", media.coverScreen(cover: cover, title: title)),
+        stages.insert(node("cover", title, try image("cover", media.coverScreen(cover: cover, title: title, style: style.style())),
                            sound("cover").lastPathComponent, ok: begin, home: nil, x: 0, y: 0), at: 0)
         var first = 0
         for (b, size) in groups.enumerated() {
@@ -185,13 +207,13 @@ public struct PackBuilder {
             if !blocks.isEmpty {
                 actions.append(action(list, (first..<first + size).map { "select\($0)" }))
                 let open = try entry(list, "question\(b)", home: link("blocs", b), x: first * 400, y: 260)
-                stages.append(node("bloc\(b)", blocks[b].title, try image("bloc\(b)", screen(blocks[b].title, b, blocks.count)),
+                stages.append(node("bloc\(b)", blocks[b].title, try image("bloc\(b)", screen("bloc\(b)", blocks[b].title, b, blocks.count)),
                                    sound("bloc\(b)").lastPathComponent, ok: open, home: link("start"), x: first * 400, y: 175))
             }
             for j in 0..<size {
                 let i = first + j, episode = episodes[i], last = j == size - 1
                 actions.append(action("open\(i)", ["play\(i)"]))
-                stages.append(node("select\(i)", episode.title, try image("\(i)", screen(episode.title, j, size)), sound("\(i)").lastPathComponent,
+                stages.append(node("select\(i)", episode.title, try image("\(i)", screen("\(i)", episode.title, j, size)), sound("\(i)").lastPathComponent,
                                    ok: link("open\(i)"), home: blocks.isEmpty ? link("start") : link("blocs", b), x: i * 400, y: 350))
                 // Après la dernière histoire d'un bloc, la boîte propose le bloc suivant.
                 stages.append(node("play\(i)", episode.title, nil, sound("play\(i)").lastPathComponent,
@@ -200,14 +222,16 @@ public struct PackBuilder {
             }
             first += size
         }
-        let story: [String: Any] = ["format": "v1", "version": 1, "title": title,
+        var story: [String: Any] = ["format": "v1", "version": 1, "title": title,
                                     "description": "\(title) en \(count) épisode\(count > 1 ? "s" : "")",
                                     "nightModeAvailable": extras.nightMode, "stageNodes": stages, "actionNodes": actions]
+
+        if style.font != TitleStyle.arial || style.colors != .plain { story[PackStyle.key] = style.colors.json.merging(["font": style.font]) { a, _ in a } }
 
         let partial = work.appendingPathComponent("pack.partiel")
         let zip = try ZipWriter(partial)
         try zip.add("story.json", JSONSerialization.data(withJSONObject: story, options: [.prettyPrinted, .sortedKeys]))
-        try zip.add("thumbnail.png", media.thumbnail(cover: cover, title: title))
+        try zip.add("thumbnail.png", media.thumbnail(cover: cover, title: title, style: style.style()))
         for (name, data) in assets { try zip.add("assets/" + name, data) }
         for key in ["cover"] + questions.keys.sorted() + blocks.indices.map({ "bloc\($0)" }) + (0..<count).flatMap({ ["\($0)", "play\($0)"] }) {
             try control.checkpoint()
@@ -235,7 +259,7 @@ public struct PackBuilder {
                 lock.unlock()
                 if stop { return }
                 do {
-                    try media.audio(from: episodes[i].audio, to: target(i), control: control) { fraction in
+                    try media.story(from: episodes[i].audio, clip: episodes[i].clip, to: target(i), control: control) { fraction in
                         lock.lock()
                         parts[i] = fraction
                         let sum = zip(parts, weights).reduce(0) { $0 + $1.0 * $1.1 } / total

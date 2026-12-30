@@ -106,12 +106,23 @@ struct AudiothequeView: View {
                 Label(folder.name, systemImage: "folder.fill").font(.ui(15, .bold)).foregroundStyle(.white).lineLimit(1)
             }
             Spacer(minLength: 0)
-            Picker("Trier", selection: $sort) { ForEach(Sort.allCases) { Text($0.rawValue).tag($0) } }.labelsHidden().fixedSize()
-            Picker("Affichage", selection: $display) {
-                Image(systemName: "list.bullet").accessibilityLabel("Liste").tag(Display.list)
-                Image(systemName: "square.grid.2x2").accessibilityLabel("Tuiles").tag(Display.tiles)
+            // Sur fond blanc comme les boutons voisins : le style du système se perd sur le vert.
+            Menu {
+                Picker("Trier", selection: $sort) { ForEach(Sort.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.inline)
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "arrow.up.arrow.down").font(.system(size: 11, weight: .semibold))
+                    Text(sort.rawValue)
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(Palette.muted)
+                }
             }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(SoftButton(fill: .white)).fixedSize()
+            .help("Trier les packs").accessibilityLabel("Trier : " + sort.rawValue)
+            HStack(spacing: 0) {
+                displayButton(.list, "list.bullet", "Liste")
+                displayButton(.tiles, "square.grid.2x2", "Tuiles")
+            }
+            .background(.white, in: Capsule())
             if let folder {
                 if !packs.isEmpty { Button("Tout cocher") { chosen = Set(packs.map(\.id)) }.buttonStyle(SoftButton(fill: .white)) }
                 RoundIcon(symbol: "pencil", label: "Renommer le dossier", fill: .white) { model.namingFolder = FolderNaming(folder: folder) }
@@ -120,6 +131,19 @@ struct AudiothequeView: View {
                 Button("Nouveau dossier…") { model.namingFolder = FolderNaming() }.buttonStyle(SoftButton(fill: .white))
             }
         }
+    }
+
+    private func displayButton(_ value: Display, _ symbol: String, _ label: String) -> some View {
+        Button { display = value } label: {
+            Image(systemName: symbol).font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(display == value ? Color.white : Palette.ink)
+                .frame(width: Metrics.button + 8, height: Metrics.button)
+                .background(display == value ? Palette.strong : Color.clear, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(label).accessibilityLabel(label)
+        .accessibilityAddTraits(display == value ? .isSelected : [])
     }
 
     private func summary(_ folder: PackFolder) -> String {
@@ -276,6 +300,8 @@ struct AudiothequeView: View {
         if slim { parts += [Format.bytes(pack.bytes), pack.created.formatted(date: .abbreviated, time: .omitted)] }
         if let limit = pack.limit { parts.append(limit.title) }
         if pack.episodeCount > 0 { parts.append(counted(pack.episodeCount, "histoire")) }
+        let waiting = Follows.shared.waiting(pack.story)
+        if waiting > 0 { parts.append(waiting == 1 ? "un nouvel épisode à ajouter" : "\(waiting) nouveaux épisodes à ajouter") }
         if !search.isEmpty, let folder = model.folder(of: pack) { parts.append("dossier " + folder.name) }
         for box in model.connected where model.isOnBox(pack.story, box) { parts.append("sur " + box.name) }
         return parts.joined(separator: ", ")
@@ -355,6 +381,7 @@ struct AudiothequeView: View {
         if pack.editable {
             Button("Essayer") { model.trying = pack }
             Button("Modifier") { model.edit(pack) }.disabled(model.openingPack)
+            if Follows.shared.source(pack.story) != nil { Button("Ajouter les nouveaux épisodes…") { model.update(pack) }.disabled(model.openingPack) }
         }
         Menu("Ranger dans") { places([pack]) }
         Button(Files.label) { Files.show(pack.id) }

@@ -12,7 +12,9 @@ Application Mac, iPhone et iPad pour créer des packs d'histoires, à partir de 
 ## Ce que fait Moonii
 
 - **Podcasts** : collez un lien Apple Podcasts ou un flux RSS, choisissez les épisodes, leur ordre et leur titre. Suivez une émission pour voir les épisodes qui ne sont pas encore dans un pack.
-- **MP3** : déposez vos fichiers ou un dossier, écoutez-les, regroupez-les en blocs.
+- **MP3** : déposez vos fichiers ou un dossier, écoutez-les, regroupez-les en blocs. Les livres audio `.m4b` se découpent en chapitres.
+- **Son** : même volume partout, coupe du début et de la fin.
+- **Titres** : police et couleurs au choix, ou couleurs au hasard pour chaque chapitre.
 - **Annonces vocales** : voix du Mac, texte lu différent du titre, ou votre propre voix au micro.
 - **Audiothèque** : tous vos packs au même endroit, à modifier, essayer ou copier quand vous voulez.
 - **Simulateur** : parcourez un pack avec les mêmes boutons que la boîte, avant de le copier.

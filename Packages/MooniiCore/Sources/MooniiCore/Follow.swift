@@ -30,3 +30,21 @@ public struct FollowedPodcast: Codable, Identifiable, Equatable, Sendable {
         fresh = []
     }
 }
+
+/// D'où vient un pack de l'audiothèque : son podcast, ses épisodes, et la coupe qui leur a été appliquée.
+public struct PackSource: Codable, Equatable, Sendable {
+    public let feed: URL
+    public private(set) var ids: [String]
+    public private(set) var cut: SoundClip?
+    public init(feed: URL, ids: [String], cut: SoundClip? = nil) { self.feed = feed; self.ids = ids; self.cut = cut }
+
+    public mutating func add(_ more: [String]) { for id in more where !ids.contains(id) { ids.append(id) } }
+
+    /// Épisodes parus après le plus récent du pack. Le flux va du plus ancien au plus récent.
+    public func fresh(in episodes: [PodcastEpisode]) -> [PodcastEpisode] {
+        let known = Set(ids), last = episodes.lastIndex { known.contains($0.id) }
+        // Aucun épisode reconnu : le flux ne garde que les derniers, ou a changé ses identifiants. Ne rien deviner.
+        guard let last else { return [] }
+        return Array(episodes[(last + 1)...])
+    }
+}

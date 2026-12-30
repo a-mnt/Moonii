@@ -13,6 +13,8 @@ struct SystemMedia: PackMedia {
     var kbps = AudioQuality.standard.kbps
     /// Vitesse de lecture des annonces, en mots par minute.
     var pace = SpeechPace.normal
+    /// Ramener tous les sons au même volume.
+    var levels = false
 
     // MARK: Images
 
@@ -24,14 +26,18 @@ struct SystemMedia: PackMedia {
         return image
     }
 
-    private static func canvas(_ width: Int, _ height: Int) throws -> CGContext {
+    private static func color(_ hex: UInt32) -> CGColor {
+        CGColor(red: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
+
+    private static func canvas(_ width: Int, _ height: Int, _ back: UInt32 = 0) throws -> CGContext {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                       space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
             throw MooniiError("Une image n'a pas pu être dessinée.")
         }
         context.interpolationQuality = .high
-        context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        context.setFillColor(color(back))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return context
     }
@@ -66,20 +72,27 @@ struct SystemMedia: PackMedia {
     }
 
     /// Dessine du texte centré, à la plus grande taille qui tient dans `box`.
-    private static func draw(_ text: String, in box: CGRect, from largest: CGFloat, _ context: CGContext) {
+    private static func draw(_ text: String, in box: CGRect, from largest: CGFloat, _ look: TitleStyle, _ context: CGContext) {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         style.lineSpacing = 4
+        let hex = look.colors.text
+        let red = CGFloat(hex >> 16 & 0xFF) / 255, green = CGFloat(hex >> 8 & 0xFF) / 255, blue = CGFloat(hex & 0xFF) / 255
+        #if canImport(AppKit)
+        let ink = NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
+        #else
+        let ink = UIColor(red: red, green: green, blue: blue, alpha: 1)
+        #endif
         var size = largest
         var string = NSAttributedString(string: text)
         var bounds = CGRect.zero
         while true {
             #if canImport(AppKit)
-            let font = NSFont(name: "Arial-BoldMT", size: size) ?? NSFont.boldSystemFont(ofSize: size), white = NSColor.white
+            let font = NSFont(name: look.font, size: size) ?? NSFont.boldSystemFont(ofSize: size)
             #else
-            let font = UIFont(name: "Arial-BoldMT", size: size) ?? UIFont.boldSystemFont(ofSize: size), white = UIColor.white
+            let font = UIFont(name: look.font, size: size) ?? UIFont.boldSystemFont(ofSize: size)
             #endif
-            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: white, .paragraphStyle: style]
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: ink, .paragraphStyle: style]
             string = NSAttributedString(string: text, attributes: attributes)
             bounds = string.boundingRect(with: CGSize(width: box.width, height: 10_000), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
             let widest = text.split(separator: " ").map { NSAttributedString(string: String($0), attributes: attributes).size().width }.max() ?? 0
@@ -107,9 +120,9 @@ struct SystemMedia: PackMedia {
         #endif
     }
 
-    func titleScreen(_ text: String) throws -> Data {
-        let context = try Self.canvas(320, 240)
-        Self.draw(text, in: CGRect(x: 12, y: 14, width: 296, height: 212), from: 40, context)
+    func titleScreen(_ text: String, style: TitleStyle) throws -> Data {
+        let context = try Self.canvas(320, 240, style.colors.back)
+        Self.draw(text, in: CGRect(x: 12, y: 14, width: 296, height: 212), from: 40, style, context)
         return try Self.png(context)
     }
 
@@ -126,29 +139,29 @@ struct SystemMedia: PackMedia {
         return context
     }
 
-    func coverScreen(cover: Data?, title: String) throws -> Data {
-        guard let cover, let context = try? Self.coverContext(cover) else { return try titleScreen(title) }
+    func coverScreen(cover: Data?, title: String, style: TitleStyle) throws -> Data {
+        guard let cover, let context = try? Self.coverContext(cover) else { return try titleScreen(title, style: style) }
         return try Self.png(context)
     }
 
-    func numberScreen(cover: Data?, title: String, label: String) throws -> Data {
-        var context = try Self.canvas(320, 240)
+    func numberScreen(cover: Data?, title: String, label: String, style: TitleStyle) throws -> Data {
+        var context = try Self.canvas(320, 240, style.colors.back)
         if let cover, let drawn = try? Self.coverContext(cover) { context = drawn }
         let frame = CGRect(x: 56, y: 42, width: 208, height: 156)
         let path = CGPath(roundedRect: frame, cornerWidth: 24, cornerHeight: 24, transform: nil)
         context.addPath(path)
-        context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+        context.setFillColor(Self.color(style.colors.back))
         context.fillPath()
         context.addPath(path)
-        context.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.setStrokeColor(Self.color(style.colors.text))
         context.setLineWidth(5)
         context.strokePath()
-        Self.draw(label, in: frame.insetBy(dx: 14, dy: 20), from: 76, context)
+        Self.draw(label, in: frame.insetBy(dx: 14, dy: 20), from: 76, style, context)
         return try Self.png(context)
     }
 
-    func thumbnail(cover: Data?, title: String) throws -> Data {
-        guard let cover, let image = try? Self.decode(cover) else { return try titleScreen(title) }
+    func thumbnail(cover: Data?, title: String, style: TitleStyle) throws -> Data {
+        guard let cover, let image = try? Self.decode(cover) else { return try titleScreen(title, style: style) }
         let scale = min(1, 768 / Double(max(image.width, image.height)))
         let width = max(1, Int(Double(image.width) * scale)), height = max(1, Int(Double(image.height) * scale))
         let context = try Self.canvas(width, height)
@@ -167,6 +180,33 @@ struct SystemMedia: PackMedia {
     }
 
     func audio(from source: URL, to target: URL, control: TransferControl, progress: (Double) -> Void) throws {
+        try story(from: source, clip: nil, to: target, control: control, progress: progress)
+    }
+
+    func story(from source: URL, clip: SoundClip?, to target: URL, control: TransferControl, progress: (Double) -> Void) throws {
+        guard levels || clip != nil else { return try plain(from: source, to: target, control: control, progress: progress) }
+        do { try shaped(FileSource(source), source, clip, target, control, progress) } catch let error where !(error is CancellationError) {
+            // Même secours que sans correction : le décodeur de LAME.
+            guard source.pathExtension.lowercased() == "mp3" else { throw error }
+            try shaped(MP3Source(source, control: control), source, clip, target, control, progress)
+        }
+    }
+
+    /// Une première lecture mesure le volume, une seconde écrit le son coupé et corrigé.
+    private func shaped(_ sound: PCMSource, _ source: URL, _ clip: SoundClip?, _ target: URL, _ control: TransferControl, _ progress: (Double) -> Void) throws {
+        let whole = clip ?? SoundClip(), first = levels ? 0.3 : 0
+        let gain = levels ? try Loudness.correction(sound, clip: whole, control: control) { progress($0 * first) } : 0
+        // Rien à changer : le chemin habituel recopie un fichier déjà prêt sans perte.
+        if gain == 0, clip == nil { return try plain(from: source, to: target, control: control) { progress(first + $0 * (1 - first)) } }
+        var rate = kbps
+        if source.pathExtension.lowercased() == "mp3" {
+            let bytes = Array(try Data(contentsOf: source))
+            rate = MP3File.bitrate(target: kbps, sourceBytes: MP3File.audioRange(bytes).count, seconds: sound.length)
+        }
+        try Loudness.convert(sound, clip: whole, gain: gain, to: target, kbps: rate, control: control) { progress(first + $0 * (1 - first)) }
+    }
+
+    private func plain(from source: URL, to target: URL, control: TransferControl, progress: (Double) -> Void) throws {
         do { try native(from: source, to: target, control: control, progress: progress) } catch let error where !(error is CancellationError) {
             // macOS bute parfois sur la fin d'un MP3 sain (OSStatus -39) : on le reprend en entier avec le décodeur de LAME.
             guard source.pathExtension.lowercased() == "mp3" else { throw error }
@@ -226,6 +266,37 @@ struct SystemMedia: PackMedia {
         #endif
         try audio(from: spoken, to: target, control: TransferControl()) { _ in }
         return true
+    }
+}
+
+/// Fichier lu par macOS, tous formats confondus.
+private struct FileSource: PCMSource {
+    private let file: AVAudioFile
+    var rate: Double { file.processingFormat.sampleRate }
+    var length: TimeInterval { Double(file.length) / rate }
+
+    init(_ url: URL) throws {
+        file = try AVAudioFile(forReading: url)
+        guard file.length > 0 else { throw MooniiError("Ce fichier audio est vide ou illisible.") }
+    }
+
+    func read(from start: TimeInterval, _ each: ([UnsafePointer<Float>], Int) throws -> Bool) throws {
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 32_768) else { throw MooniiError("Mémoire insuffisante.") }
+        let channels = min(2, Int(file.processingFormat.channelCount))
+        file.framePosition = min(file.length, Int64((start * rate).rounded()))
+        while file.framePosition < file.length {
+            try file.read(into: buffer)
+            guard buffer.frameLength > 0, let data = buffer.floatChannelData else { return }
+            guard try each((0..<channels).map { UnsafePointer(data[$0]) }, Int(buffer.frameLength)) else { return }
+        }
+    }
+}
+
+/// « Même volume pour toutes les histoires », retenu d'un pack à l'autre.
+enum SoundLevels {
+    static var saved: Bool {
+        get { UserDefaults.standard.object(forKey: "volume.homogene") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "volume.homogene") }
     }
 }
 

@@ -59,7 +59,7 @@ public enum BoxProbe: Equatable, Sendable {
         case .denied:
             return "\(Machine.system) empêche Moonii de lire « \(volume) ». Pour l'autoriser, \(Machine.filesSetting)."
         case .failed(let code):
-            return "\(Machine.the) voit « \(volume) » mais n'arrive pas à lire son contenu (erreur \(code) : \(String(cString: strerror(code)))). Éjectez la boîte, débranchez-la, rallumez-la, puis rebranchez-la, si possible avec un autre câble et sans hub. Moonii n'a rien modifié."
+            return "\(Machine.the) voit « \(volume) » mais n'arrive pas à lire son contenu (erreur \(code) : \(String(cString: strerror(code)))). Éjectez la boîte, débranchez-la, rallumez-la, puis rebranchez-la, si possible avec un autre câble ou sur une autre prise. Moonii n'a rien modifié."
         case .other(let names):
             if names.contains(".content") || names.contains(".pi") {
                 return "« \(volume) » contient bien des histoires de Lunii, mais son fichier d'identité (.md) manque. Sans lui, Moonii ne peut pas y copier d'histoires. Moonii n'a rien modifié."

@@ -11,7 +11,9 @@ let package = Package(
             .define("HAVE_CONFIG_H"), .define("HAVE_MPGLIB"), .headerSearchPath("."), .unsafeFlags(["-O2", "-w"]),
         ]),
         .target(name: "CZlib", linkerSettings: [.linkedLibrary("z")]),
-        .target(name: "MooniiCore", dependencies: ["CLame", "CZlib"]),
+        // Mesure et correction du volume, optimisées pour la même raison.
+        .target(name: "CSound", cSettings: [.unsafeFlags(["-O2"])]),
+        .target(name: "MooniiCore", dependencies: ["CLame", "CZlib", "CSound"]),
         .testTarget(name: "MooniiCoreTests", dependencies: ["MooniiCore"]),
     ],
     swiftLanguageModes: [.v5]

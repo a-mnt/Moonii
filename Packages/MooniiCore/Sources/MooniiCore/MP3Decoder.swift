@@ -8,7 +8,20 @@ public enum MP3Decoder {
 
     /// Convertit un MP3 en MP3 mono 44,1 kHz sans passer par macOS. Lève une erreur si une partie notable est illisible.
     public static func convert(_ source: URL, to target: URL, kbps: Int, control: TransferControl, progress: (Double) -> Void) throws {
-        let bytes = Array(try Data(contentsOf: source)), range = MP3File.audioRange(bytes)
+        var encoder: MP3Encoder?
+        try decode(Array(try Data(contentsOf: source)), control: control, progress: progress) { planes, frames, rate in
+            if encoder == nil { encoder = try MP3Encoder(to: target, sampleRate: rate, channels: planes.count, kbps: kbps) }
+            try encoder?.encode(planes, frames: frames)
+            return true
+        }
+        try encoder?.finish()
+        progress(1)
+    }
+
+    /// Lit un MP3 morceau par morceau, jusqu'à ce que `each` renvoie false.
+    static func decode(_ bytes: [UInt8], control: TransferControl, progress: (Double) -> Void = { _ in },
+                       _ each: ([UnsafePointer<Float>], Int, Int) throws -> Bool) throws {
+        let range = MP3File.audioRange(bytes)
         setup.lock()
         let started = hip_decode_init()
         setup.unlock()
@@ -16,7 +29,6 @@ public enum MP3Decoder {
         defer { hip_decode_exit(hip) }
         hip_set_errorf(hip, nil); hip_set_debugf(hip, nil); hip_set_msgf(hip, nil)
 
-        var encoder: MP3Encoder?
         var left = [Int16](repeating: 0, count: 4608), right = left
         var plane = [Float](repeating: 0, count: 4608), other = plane
         var header = mp3data_struct()
@@ -24,31 +36,56 @@ public enum MP3Decoder {
         while position < range.upperBound {
             try control.checkpoint()
             let size = min(4096, range.upperBound - position)
-            var input = Array(bytes[position..<position + size]), length = size
+            var input = Array(bytes[position..<position + size]), length = size, idle = 0
             position += size
             while true {
                 let count = Int(hip_decode1_headers(hip, &input, length, &left, &right, &header))
                 length = 0
                 // Trame abîmée : le décodeur se recale sur la suivante.
                 if count < 0 { break }
-                if count == 0 { break }
+                // Un premier zéro peut n'être qu'un en-tête lu : sans insister, la fin du fichier resterait dans le décodeur.
+                if count == 0 { idle += 1; if idle > 1 { break }; continue }
+                idle = 0
                 let stereo = header.stereo == 2
-                if encoder == nil { encoder = try MP3Encoder(to: target, sampleRate: Int(header.samplerate), channels: stereo ? 2 : 1, kbps: kbps) }
                 for i in 0..<count { plane[i] = Float(left[i]) / 32768; other[i] = Float(right[i]) / 32768 }
-                try plane.withUnsafeBufferPointer { a in
+                let more = try plane.withUnsafeBufferPointer { a in
                     try other.withUnsafeBufferPointer { b in
-                        try encoder?.encode(stereo ? [a.baseAddress!, b.baseAddress!] : [a.baseAddress!], frames: count)
+                        try each(stereo ? [a.baseAddress!, b.baseAddress!] : [a.baseAddress!], count, Int(header.samplerate))
                     }
                 }
+                guard more else { return }
                 heard += Double(count) / Double(max(1, header.samplerate)) * Double(header.bitrate) * 125
             }
             used += size
             progress(Double(used) / Double(max(1, range.count)))
         }
         // Octets réellement décodés : il ne doit presque rien manquer.
-        guard let encoder, heard >= Double(range.count) * 0.95 else { throw MooniiError("Ce fichier MP3 est trop abîmé pour être lu.") }
-        try encoder.finish()
-        progress(1)
+        guard heard > 0, heard >= Double(range.count) * 0.95 else { throw MooniiError("Ce fichier MP3 est trop abîmé pour être lu.") }
+    }
+}
+
+/// MP3 lu par le décodeur de LAME.
+public final class MP3Source: PCMSource {
+    private let bytes: [UInt8], control: TransferControl
+    public let rate: Double, length: TimeInterval
+
+    public init(_ url: URL, control: TransferControl) throws {
+        bytes = Array(try Data(contentsOf: url))
+        self.control = control
+        var frames = 0, found = 0
+        try MP3Decoder.decode(bytes, control: control) { _, count, rate in frames += count; found = rate; return true }
+        rate = Double(found)
+        length = Double(frames) / Double(max(1, found))
+    }
+
+    public func read(from start: TimeInterval, _ each: ([UnsafePointer<Float>], Int) throws -> Bool) throws {
+        var skip = Int((start * rate).rounded())
+        try MP3Decoder.decode(bytes, control: control) { planes, count, _ in
+            if skip >= count { skip -= count; return true }
+            let offset = skip
+            skip = 0
+            return try each(planes.map { $0 + offset }, count - offset)
+        }
     }
 }
 

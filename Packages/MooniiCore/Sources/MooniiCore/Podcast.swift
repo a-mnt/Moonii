@@ -15,13 +15,16 @@ public struct PodcastEpisode: Codable, Identifiable, Equatable, Sendable {
     public let bytes: Int?
     /// Annonce personnalisée choisie dans la page de création.
     public private(set) var announcement: Announcement?
+    /// Coupe du début et de la fin choisie dans la page de création.
+    public private(set) var clip: SoundClip?
 
-    public init(id: String, title: String, url: URL, duration: TimeInterval?, bytes: Int?, announcement: Announcement? = nil) {
+    public init(id: String, title: String, url: URL, duration: TimeInterval?, bytes: Int?, announcement: Announcement? = nil, clip: SoundClip? = nil) {
+        self.clip = clip
         self.id = id; self.title = title; self.url = url; self.duration = duration; self.bytes = bytes; self.announcement = announcement
     }
 
-    public func titled(_ title: String, announcement: Announcement? = nil) -> PodcastEpisode {
-        PodcastEpisode(id: id, title: title, url: url, duration: duration, bytes: bytes, announcement: announcement)
+    public func titled(_ title: String, announcement: Announcement? = nil, clip: SoundClip? = nil) -> PodcastEpisode {
+        PodcastEpisode(id: id, title: title, url: url, duration: duration, bytes: bytes, announcement: announcement, clip: clip)
     }
 }
 
@@ -184,14 +187,15 @@ public final class Downloader: NSObject, URLSessionDataDelegate, @unchecked Send
     }
 
     /// `progress` reçoit les octets reçus et la taille totale (0 si elle est inconnue).
-    public static func fetch(_ url: URL, to target: URL, control: TransferControl, waits: [TimeInterval] = [1, 3, 8],
+    /// `halted` : arrêt demandé par ailleurs. Ce qui est reçu est gardé.
+    public static func fetch(_ url: URL, to target: URL, control: TransferControl, waits: [TimeInterval] = [1, 3, 8], halted: @escaping () -> Bool = { false },
                              progress: @escaping (Int, Int) -> Void) throws {
         let part = target.appendingPathExtension("part"), tag = target.appendingPathExtension("part-tag")
         var waits = waits[...]
         while true {
             try control.checkpoint()
             do {
-                try attempt(url, part, tag, control, progress)
+                try attempt(url, part, tag, control, halted, progress)
                 try? FileManager.default.removeItem(at: tag)
                 try? FileManager.default.removeItem(at: target)
                 return try FileManager.default.moveItem(at: part, to: target)
@@ -200,12 +204,58 @@ public final class Downloader: NSObject, URLSessionDataDelegate, @unchecked Send
                     throw MooniiError("Téléchargement interrompu : \(broken.reason) Réessayez : il reprendra où il s'est arrêté.")
                 }
                 let until = Date().addingTimeInterval(wait)
-                while Date() < until { try control.checkpoint(); Thread.sleep(forTimeInterval: 0.1) }
+                while Date() < until { try control.checkpoint(); if halted() { throw CancellationError() }; Thread.sleep(forTimeInterval: 0.1) }
             }
         }
     }
 
-    private static func attempt(_ url: URL, _ part: URL, _ tag: URL, _ control: TransferControl, _ progress: @escaping (Int, Int) -> Void) throws {
+    /// Télécharge plusieurs fichiers, `at` à la fois. À la première erreur, les autres s'arrêtent et reprendront à la prochaine tentative.
+    /// `progress` reçoit le rang du fichier, les octets reçus et la taille totale (0 si elle est inconnue). Il n'est jamais appelé deux fois en même temps.
+    public static func fetchAll(_ list: [(url: URL, target: URL)], at together: Int = 3, control: TransferControl, waits: [TimeInterval] = [1, 3, 8],
+                                progress: @escaping (Int, Int, Int) -> Void, finished: @escaping (Int) throws -> Void) throws {
+        let batch = Batch(list, control, waits, progress, finished), group = DispatchGroup()
+        for _ in 0..<min(max(1, together), list.count) {
+            // Ces fils passent leur temps à attendre le réseau.
+            DispatchQueue.global(qos: .userInitiated).async(group: group) { while let rank = batch.next() { batch.fetch(rank) } }
+        }
+        group.wait()
+        if let failure = batch.failure { throw failure }
+    }
+
+    /// État partagé entre les téléchargements simultanés.
+    private final class Batch: @unchecked Sendable {
+        private let list: [(url: URL, target: URL)], control: TransferControl, waits: [TimeInterval]
+        private let progress: (Int, Int, Int) -> Void, finished: (Int) throws -> Void
+        private let lock = NSLock()
+        private var rank = 0
+        private var problem: Error?
+
+        init(_ list: [(url: URL, target: URL)], _ control: TransferControl, _ waits: [TimeInterval],
+             _ progress: @escaping (Int, Int, Int) -> Void, _ finished: @escaping (Int) throws -> Void) {
+            self.list = list; self.control = control; self.waits = waits; self.progress = progress; self.finished = finished
+        }
+        private func locked<T>(_ run: () throws -> T) rethrows -> T { lock.lock(); defer { lock.unlock() }; return try run() }
+        var failure: Error? { locked { problem } }
+
+        func next() -> Int? {
+            locked {
+                guard problem == nil, rank < list.count else { return nil }
+                rank += 1
+                return rank - 1
+            }
+        }
+        func fetch(_ i: Int) {
+            do {
+                try Downloader.fetch(list[i].url, to: list[i].target, control: control, waits: waits, halted: { self.failure != nil }) { done, total in
+                    self.locked { self.progress(i, done, total) }
+                }
+                try locked { try finished(i) }
+            } catch { locked { if problem == nil { problem = error } } }
+        }
+    }
+
+    private static func attempt(_ url: URL, _ part: URL, _ tag: URL, _ control: TransferControl, _ halted: () -> Bool,
+                                _ progress: @escaping (Int, Int) -> Void) throws {
         let size = ((try? FileManager.default.attributesOfItem(atPath: part.path))?[.size] as? NSNumber)?.intValue ?? 0
         var request = URLRequest(url: url)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
@@ -227,7 +277,7 @@ public final class Downloader: NSObject, URLSessionDataDelegate, @unchecked Send
         task.resume()
         var suspended = false
         while worker.done.wait(timeout: .now() + 0.2) == .timedOut {
-            if control.isCancelled { task.cancel(); _ = worker.done.wait(timeout: .now() + 5); throw CancellationError() }
+            if control.isCancelled || halted() { task.cancel(); _ = worker.done.wait(timeout: .now() + 5); throw CancellationError() }
             if control.isPaused != suspended {
                 suspended.toggle()
                 if suspended { task.suspend() } else { task.resume() }

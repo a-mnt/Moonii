@@ -19,10 +19,13 @@ final class AudioPlayer {
     private var seeking = false
     private var player: AVPlayer?
     private var watch: Task<Void, Never>?
+    /// Partie du fichier à écouter. Le curseur compte à partir de son début.
+    private var clip = SoundClip()
+    private var from: TimeInterval { clip.from + clip.head }
 
     /// Lance la piste, ou bascule entre pause et lecture si c'est déjà la sienne.
-    func toggle(_ id: String, title: String, url: URL, length: TimeInterval?) {
-        guard current == id, problem == nil else { return start(id, title: title, url: url, length: length) }
+    func toggle(_ id: String, title: String, url: URL, length: TimeInterval?, clip: SoundClip? = nil) {
+        guard current == id, problem == nil else { return start(id, title: title, url: url, length: length, clip: clip ?? SoundClip()) }
         resume()
     }
 
@@ -37,7 +40,7 @@ final class AudioPlayer {
         if !playing { loading = false }
     }
 
-    private func start(_ id: String, title: String, url: URL, length: TimeInterval?) {
+    private func start(_ id: String, title: String, url: URL, length: TimeInterval?, clip: SoundClip) {
         stop()
         Voices.shared.quiet()
         let player = AVPlayer(url: url)
@@ -45,8 +48,10 @@ final class AudioPlayer {
         current = id
         self.title = title
         self.length = length ?? 0
+        self.clip = clip
         playing = true
         loading = !url.isFileURL
+        if from > 0 { player.seek(to: CMTime(seconds: from, preferredTimescale: 600)) }
         player.play()
         watch = Task { [weak self] in
             while !Task.isCancelled {
@@ -70,6 +75,14 @@ final class AudioPlayer {
         seeking = false
         position = 0
         length = 0
+        clip = SoundClip()
+    }
+
+    /// Écoute à partir de cet endroit.
+    func jump(to seconds: TimeInterval) {
+        position = max(0, seconds)
+        seek(holding: false)
+        if !playing { resume() }
     }
 
     /// Déplacement du curseur : le son ne saute qu'au relâchement.
@@ -77,7 +90,7 @@ final class AudioPlayer {
     func seek(holding: Bool) {
         seeking = true
         guard !holding, let player else { return }
-        player.seek(to: CMTime(seconds: position, preferredTimescale: 600)) { [weak self] _ in
+        player.seek(to: CMTime(seconds: from + position, preferredTimescale: 600)) { [weak self] _ in
             Task { @MainActor in self?.seeking = false }
         }
     }
@@ -92,16 +105,25 @@ final class AudioPlayer {
             return
         }
         let total = item.duration.seconds
-        if total.isFinite, total > 0, length != total { length = total }
+        let end = total.isFinite && total > 0 ? clip.range(in: total)?.end ?? total : nil
+        if let end, length != end - from { length = max(0, end - from) }
         let now = player.currentTime().seconds
-        if !seeking, now.isFinite { position = now }
+        if !seeking, now.isFinite { position = max(0, now - from) }
         guard playing else { return }
         loading = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        // Fin de la partie gardée, avant celle du fichier.
+        if let end, end < total - 0.3, now >= end, !seeking {
+            player.pause()
+            playing = false
+            player.seek(to: CMTime(seconds: from, preferredTimescale: 600))
+            position = 0
+            return
+        }
         // Arrêt sans demande de notre part : fin de la piste, ou pause au clavier.
         if item.status == .readyToPlay, player.timeControlStatus == .paused, !seeking {
             playing = false
             if total.isFinite, now >= total - 0.5 {
-                player.seek(to: .zero)
+                player.seek(to: CMTime(seconds: from, preferredTimescale: 600))
                 position = 0
             }
         }

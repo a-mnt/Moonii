@@ -6,12 +6,15 @@ public struct PackContents: Sendable {
         public let title: String
         public let audio: URL
         public let look: NodeLook?
+        /// Couleurs propres à ce titre.
+        public let colors: TitleColors?
     }
     public struct Section: Sendable {
         /// nil quand le pack n'a pas de blocs.
         public let title: String?
         public let look: NodeLook?
         public let question: NodeLook?
+        public let colors: TitleColors?
         public let stories: [Story]
     }
 
@@ -118,10 +121,13 @@ public struct PackContents: Sendable {
             try archive.read(base + "assets/" + asset).write(to: url)
             return url
         }
+        /// Image dessinée par Moonii : elle se refait, avec la police et les couleurs du moment.
+        func drawn(_ stage: [String: Any]) -> Bool { own && stage[PackStyle.drawnKey] as? Bool == true }
+        func colors(_ stage: [String: Any]?) -> TitleColors? { own ? TitleColors(json: stage?[PackStyle.colorsKey]) : nil }
         /// Dans un pack de Moonii, seules les étapes venues d'un autre pack sont à garder : le reste se refait à l'identique.
         func look(_ stage: [String: Any]?, _ title: String, _ file: String) throws -> NodeLook? {
             guard let stage, !own || stage[NodeLook.key] as? Bool == true else { return nil }
-            let look = NodeLook(title: title, image: try extract(stage["image"], file + "-image"), audio: try extract(stage["audio"], file + "-annonce"))
+            let look = NodeLook(title: title, image: drawn(stage) ? nil : try extract(stage["image"], file + "-image"), audio: try extract(stage["audio"], file + "-annonce"))
             return look.image == nil && look.audio == nil ? nil : look
         }
 
@@ -131,7 +137,7 @@ public struct PackContents: Sendable {
             for (i, one) in section.stories.enumerated() {
                 number += 1
                 guard let file = try extract(one.leaf["audio"], "\(number)") else { throw special }
-                stories.append(Story(title: detected?.titles[index][i] ?? one.title, audio: file, look: try look(one.stage, one.title, "\(number)")))
+                stories.append(Story(title: detected?.titles[index][i] ?? one.title, audio: file, look: try look(one.stage, one.title, "\(number)"), colors: colors(one.stage)))
                 if i + 1 < section.stories.count {
                     pairs += 1
                     let after = try next(one.leaf)
@@ -139,17 +145,19 @@ public struct PackContents: Sendable {
                 }
             }
             sections.append(Section(title: blocks ? section.title ?? "" : nil, look: try look(section.stage, section.title ?? "", "bloc\(index)"),
-                                    question: try look(section.question, "", "question\(index)"), stories: stories))
+                                    question: try look(section.question, "", "question\(index)"), colors: colors(section.stage), stories: stories))
         }
+        let saved = own ? root[PackStyle.key] as? [String: Any] : nil
+        let style = PackStyle(font: saved?["font"] as? String ?? TitleStyle.arial, colors: TitleColors(json: saved) ?? .plain)
         let extras = PackExtras(cover: try look(cover, title, "pochette"), question: try look(start.question, "", "question"),
-                                chained: follows > 0 && follows == pairs, nightMode: root["nightModeAvailable"] as? Bool == true)
+                                chained: follows > 0 && follows == pairs, nightMode: root["nightModeAvailable"] as? Bool == true, style: style)
 
         var picture: Data?
         let screen = (cover["image"] as? String).flatMap { try? archive.read(base + "assets/" + $0) }
         if archive.names.contains(base + "thumbnail.png") { picture = try archive.read(base + "thumbnail.png") }
         picture = picture ?? screen
         // Sans pochette, Moonii dessine le titre à la place : ce n'est pas une image à reprendre.
-        if own, picture == screen, picture == (try? media.titleScreen(title)) { picture = nil }
+        if own, picture == screen, picture == (try? media.titleScreen(title, style: style.style())) { picture = nil }
         return PackContents(title: title, keepsIdentity: own, cover: picture, prefix: detected?.prefix ?? TitlePrefix(), sections: sections, extras: extras)
     }
 

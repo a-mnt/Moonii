@@ -25,10 +25,21 @@ class PackDraft {
     var restarts = false
     var marks = BlockMarks()
     var pace = SpeechPace.saved { didSet { SpeechPace.saved = pace } }
+    /// Même volume pour toutes les histoires.
+    var levels = SoundLevels.saved { didSet { SoundLevels.saved = levels } }
+    /// Coupe du début et de la fin, pour toutes les histoires, et celles choisies ligne par ligne.
+    var cut = SoundClip()
+    var cuts: [String: SoundClip] = [:]
+    /// Coupe en cours de réglage.
+    var trimming: Trimming?
     /// À la fin d'une histoire, la suivante du même bloc démarre toute seule.
     var chained = false
     /// Annonces personnalisées, par ligne, par bloc (`blockKey`) et pour le pack (`packKey`).
     var announcements: [String: Announcement] = [:]
+    /// Police et couleurs des titres. Les couleurs propres à une ligne ou à un bloc suivent les mêmes clés que les annonces.
+    var style = PackStyle()
+    /// Écran dont on choisit les couleurs.
+    var coloring: MenuScreen?
     static let packKey = "pack"
     static func blockKey(_ title: String) -> String { "bloc:" + title }
 
@@ -37,13 +48,19 @@ class PackDraft {
     struct Common: Codable, Equatable {
         var name: String, cover: Data?, menu: MenuDisplay, prefix: PrefixChoice, customWord: String, restarts: Bool, marks: BlockMarks
         var chained: Bool, announcements: [String: Announcement]
+        /// Absent des pages enregistrées avant la version 0.3.
+        var style: PackStyle?
+        var cut: SoundClip?, cuts: [String: SoundClip]?
     }
     var common: Common {
         get { Common(name: name, cover: cover, menu: menu, prefix: prefix, customWord: customWord, restarts: restarts, marks: marks,
-                     chained: chained, announcements: announcements) }
+                     chained: chained, announcements: announcements, style: style, cut: cut, cuts: cuts) }
         set {
             name = newValue.name; cover = newValue.cover; menu = newValue.menu; prefix = newValue.prefix; customWord = newValue.customWord
             restarts = newValue.restarts; marks = newValue.marks; chained = newValue.chained; announcements = newValue.announcements
+            style = newValue.style ?? PackStyle()
+            cut = newValue.cut ?? SoundClip()
+            cuts = newValue.cuts ?? [:]
         }
     }
     /// Contenu de la page, toujours écrit de la même façon pour repérer les changements.
@@ -141,7 +158,74 @@ class PackDraft {
 
     var isEmpty: Bool { name.isEmpty && cover == nil }
 
-    /// Vide la page. La voix, l'affichage et la destination restent, ce sont des habitudes plus que du contenu.
+    // MARK: Coupes
+
+    func cut(_ id: String) -> SoundClip { cuts[id] ?? cut }
+    /// Coupe à transmettre pour cette ligne, ajoutée au chapitre d'un livre audio. nil : tout garder.
+    func clip(_ id: String, chapter: SoundClip? = nil) -> SoundClip? {
+        var clip = chapter ?? SoundClip()
+        let cut = cut(id)
+        clip.head = cut.head
+        clip.tail = cut.tail
+        return clip.isEmpty ? nil : clip
+    }
+    func kept(_ id: String, _ duration: TimeInterval) -> TimeInterval { max(0, duration - cut(id).head - cut(id).tail) }
+    /// Pistes à écouter pour régler une coupe.
+    var tracks: [Track] { [] }
+
+    // MARK: Écrans de titre
+
+    /// Image d'origine d'une ligne ou d'un bloc, quand elle est gardée.
+    func originalImage(_ key: String, title: String) -> URL? { nil }
+
+    /// Écrans du menu de la boîte, dans l'ordre : chaque bloc, puis ses histoires.
+    var screens: [MenuScreen] {
+        let plan = plan(), ids = order.filter { plan.titles[$0] != nil }
+        func lines(_ ids: ArraySlice<String>) -> [MenuScreen] {
+            ids.enumerated().map { rank, id in
+                let title = plan.titles[id] ?? ""
+                return MenuScreen(id: id, title: title, label: "\(rank + 1)/\(ids.count)", image: originalImage(id, title: title))
+            }
+        }
+        guard !plan.blocks.isEmpty else { return lines(ids[...]) }
+        var first = 0, list: [MenuScreen] = []
+        for (b, block) in plan.blocks.enumerated() {
+            let key = Self.blockKey(block.title), last = min(ids.count, first + block.count)
+            list.append(MenuScreen(id: key, title: block.title, label: "\(b + 1)/\(plan.blocks.count)", image: originalImage(key, title: block.title)))
+            list += lines(ids[first..<last])
+            first = last
+        }
+        return list
+    }
+
+    /// Nouvelle proposition de couleurs pour chaque écran. Les images d'origine sont laissées.
+    func shuffleColors() {
+        let drawn = screens.filter { $0.image == nil }
+        var own: [String: TitleColors] = [:]
+        for (screen, colors) in zip(drawn, TitleColors.series(drawn.count)) { own[screen.id] = colors }
+        style.own = own
+    }
+
+    /// Le style avec les repères attendus par la fabrication.
+    var builtStyle: PackStyle {
+        let plan = plan()
+        var built = PackStyle(font: style.font, colors: style.colors)
+        for (i, id) in order.filter({ plan.titles[$0] != nil }).enumerated() { built.own["\(i)"] = style.own[id] }
+        for (b, block) in plan.blocks.enumerated() { built.own["bloc\(b)"] = style.own[Self.blockKey(block.title)] }
+        return built
+    }
+
+    /// Renomme un bloc : ses couleurs et son annonce suivent.
+    func rename(_ mark: String, _ title: String) {
+        func key() -> String? { marks.sections(order).first { $0.mark == mark }.map { Self.blockKey($0.title) } }
+        let before = key()
+        marks.rename(mark, title)
+        guard let before, let after = key(), before != after, !marks.sections(order).contains(where: { Self.blockKey($0.title) == before }) else { return }
+        if let colors = style.own.removeValue(forKey: before) { style.own[after] = colors }
+        if let announcement = announcements.removeValue(forKey: before) { announcements[after] = announcement }
+    }
+
+    /// Vide la page. La voix, l'affichage, le style des titres et la destination restent, ce sont des habitudes plus que du contenu.
     func clear() {
         name = ""
         cover = nil
@@ -151,6 +235,9 @@ class PackDraft {
         restarts = false
         chained = false
         announcements = [:]
+        style.own = [:]
+        cut = SoundClip()
+        cuts = [:]
     }
 
     func groupBlocks(by size: Int) {
@@ -165,6 +252,31 @@ class PackDraft {
         }
         return boxes.first.map { .box($0.id) } ?? .library
     }
+}
+
+/// Réglage d'une coupe : toutes les histoires, ou une seule.
+struct Trimming: Identifiable {
+    let id = UUID()
+    /// nil : toutes.
+    let line: String?
+}
+
+/// Piste entière d'une ligne, ou son chapitre.
+struct Track: Identifiable {
+    let id: String
+    let title: String
+    let url: URL
+    let length: TimeInterval?
+    let chapter: SoundClip?
+}
+
+/// Un écran du menu de la boîte. `id` est la clé de la ligne ou du bloc.
+struct MenuScreen: Identifiable, Equatable {
+    let id: String
+    let title: String
+    /// « 3/12 », pour l'affichage en numéros.
+    let label: String
+    let image: URL?
 }
 
 @MainActor @Observable
@@ -205,7 +317,16 @@ final class PodcastDraft: PackDraft {
     override var kept: [String: String] { Dictionary(selection.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a }) }
     var selection: [PodcastEpisode] { episodes.filter { chosen.contains($0.id) } }
     /// Dix minutes par défaut quand le flux ne donne pas la durée.
-    var duration: TimeInterval { selection.reduce(0) { $0 + ($1.duration ?? 600) } }
+    var duration: TimeInterval { selection.reduce(0) { $0 + kept($1.id, $1.duration ?? 600) } }
+    override var tracks: [Track] {
+        let plan = plan()
+        return selection.map { Track(id: $0.id, title: plan.titles[$0.id] ?? $0.title, url: Self.listenURL($0.url), length: $0.duration, chapter: nil) }
+    }
+    /// Le fichier déjà téléchargé s'il existe, sinon l'écoute se fait en direct.
+    static func listenURL(_ url: URL) -> URL {
+        let file = Storage.episodeFile(url)
+        return FileManager.default.fileExists(atPath: file.path) ? file : url
+    }
 
     override var isEmpty: Bool { super.isEmpty && podcast == nil && link.isEmpty }
 
@@ -272,13 +393,25 @@ final class FilesDraft: PackDraft {
     private var originalBlocks: [String: PackBlock] = [:]
     /// Fichiers audio disparus depuis la dernière ouverture de l'app.
     private(set) var missing: [String] = []
+    /// Podcast du pack en cours de mise à jour.
+    private(set) var feed: URL?
+    /// Livres audio ajoutés, dont les chapitres peuvent devenir des histoires.
+    var books: [Book] = []
+
+    struct Book: Sendable {
+        let item: UUID
+        let title: String
+        let chapters: [AudioChapter]
+        let cover: Data?
+    }
 
     struct State: Codable, Equatable {
+        var feed: URL?
         var common: Common, items: [LocalAudio], editing: String?, keepsLooks: Bool
         var original: PackExtras, originalCover: Data?, originalBlocks: [String: PackBlock]
     }
     var state: State {
-        State(common: common, items: items, editing: editing, keepsLooks: keepsLooks, original: original, originalCover: originalCover,
+        State(feed: feed, common: common, items: items, editing: editing, keepsLooks: keepsLooks, original: original, originalCover: originalCover,
               originalBlocks: originalBlocks)
     }
     override var snapshot: Data { Self.encode(state) }
@@ -292,6 +425,7 @@ final class FilesDraft: PackDraft {
         original = state.original
         originalCover = state.originalCover
         originalBlocks = state.originalBlocks
+        feed = state.feed
     }
     override func restore() {
         super.restore()
@@ -304,12 +438,12 @@ final class FilesDraft: PackDraft {
     }
     /// Retire les histoires dont le fichier audio a été déplacé ou supprimé.
     private func dropMissing() {
-        let gone = items.filter { !FileManager.default.fileExists(atPath: $0.url.path) }
+        let gone = items.filter { !$0.isRemote && !FileManager.default.fileExists(atPath: $0.url.path) }
         missing = gone.map { $0.title.isEmpty ? $0.url.lastPathComponent : $0.title }
         edit { marks, order in for item in gone { marks.remove(item.id.uuidString, from: &order) } }
     }
     override var usedFiles: [URL] {
-        super.usedFiles + items.flatMap(\.files) + original.files
+        super.usedFiles + items.flatMap(\.files).filter(\.isFileURL) + original.files
             + originalBlocks.values.flatMap { [$0.look?.image, $0.look?.audio, $0.question?.image, $0.question?.audio] }.compactMap { $0 }
     }
 
@@ -317,6 +451,15 @@ final class FilesDraft: PackDraft {
         original.cover != nil || original.question != nil || !originalBlocks.isEmpty || items.contains { $0.look != nil }
     }
     private func matching(_ look: NodeLook?, _ title: String) -> NodeLook? { keepsLooks && look?.title == title ? look : nil }
+    /// Des couleurs choisies pour un écran remplacent son image d'origine, pas son annonce.
+    private func colored(_ look: NodeLook?, _ key: String) -> NodeLook? {
+        guard let look, style.own[key] != nil else { return look }
+        return look.audio == nil ? nil : NodeLook(title: look.title, image: nil, audio: look.audio)
+    }
+    override func originalImage(_ key: String, title: String) -> URL? {
+        let look = key == Self.blockKey(title) ? (keepsLooks ? originalBlocks[title]?.look : nil) : matching(items.first { $0.id.uuidString == key }?.look, title)
+        return colored(look, key)?.image
+    }
 
     /// Ce qui part à la fabrication. Une étape renommée ou ajoutée n'a pas d'image d'origine : elle est refaite.
     func result() -> (items: [LocalAudio], blocks: [PackBlock], extras: PackExtras) {
@@ -324,15 +467,16 @@ final class FilesDraft: PackDraft {
         let list = items.map { item -> LocalAudio in
             var item = item
             item.title = plan.titles[item.id.uuidString] ?? item.title
-            item.look = matching(item.look, item.title)
+            item.look = colored(matching(item.look, item.title), item.id.uuidString)
             item.announcement = announcement(item.id.uuidString)
+            item.clip = clip(item.id.uuidString, chapter: item.clip)
             return item
         }
         let blocks = plan.blocks.map { block -> PackBlock in
             guard keepsLooks, let old = originalBlocks[block.title] else { return block }
-            return PackBlock(title: block.title, count: block.count, look: old.look, question: old.question, announcement: block.announcement)
+            return PackBlock(title: block.title, count: block.count, look: colored(old.look, Self.blockKey(block.title)), question: old.question, announcement: block.announcement)
         }
-        var extras = PackExtras(chained: chained, nightMode: original.nightMode, announcement: announcement(Self.packKey))
+        var extras = PackExtras(chained: chained, nightMode: original.nightMode, announcement: announcement(Self.packKey), style: builtStyle)
         if keepsLooks {
             extras.question = original.question
             extras.cover = matching(original.cover, name.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -340,7 +484,13 @@ final class FilesDraft: PackDraft {
         }
         return (list, blocks, extras)
     }
-    var duration: TimeInterval { items.reduce(0) { $0 + $1.duration } }
+    var duration: TimeInterval { items.reduce(0) { $0 + kept($1.id.uuidString, $1.duration) } }
+    override var tracks: [Track] {
+        let plan = plan()
+        return items.map { item in
+            Track(id: item.id.uuidString, title: plan.titles[item.id.uuidString] ?? item.title, url: PodcastDraft.listenURL(item.url), length: item.duration, chapter: item.clip)
+        }
+    }
     static let audioTypes = ["mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "caf", "m4b"]
 
     override var order: [String] { items.map(\.id.uuidString) }
@@ -366,27 +516,67 @@ final class FilesDraft: PackDraft {
             }
         }
         let list = groups.filter { !$0.files.isEmpty }.map { (name: $0.name, files: $0.files.sorted(by: Self.before)) }
-        let read = await Task.detached { () -> ([(String?, [LocalAudio])], [String]) in
-            var good: [(String?, [LocalAudio])] = [], bad: [String] = []
+        let read = await Task.detached { () -> ([(String?, [LocalAudio])], [String], [Book]) in
+            var good: [(String?, [LocalAudio])] = [], bad: [String] = [], books: [Book] = []
             for group in list {
                 var found: [LocalAudio] = []
                 for url in group.files {
                     if let seconds = try? SystemMedia.duration(url) {
                         let base = FileName.repaired(url.deletingPathExtension().lastPathComponent)
                         let title = base.replacingOccurrences(of: #"^\d+\s*[-_.]?\s*"#, with: "", options: .regularExpression)
-                        found.append(LocalAudio(title: title.isEmpty ? base : title, url: url, duration: seconds))
+                        let item = LocalAudio(title: title.isEmpty ? base : title, url: url, duration: seconds)
+                        found.append(item)
+                        if ["m4b", "m4a"].contains(url.pathExtension.lowercased()) {
+                            let chapters = AudioChapters.read(url).filter { $0.start < seconds - 1 }
+                            if chapters.count > 1 { books.append(Book(item: item.id, title: item.title, chapters: chapters, cover: AudioChapters.cover(url))) }
+                        }
                     } else { bad.append(url.lastPathComponent) }
                 }
                 if !found.isEmpty { good.append((group.name, found)) }
             }
-            return (good, bad)
+            return (good, bad, books)
         }.value
         let named = read.0.filter { $0.0 != nil }.count
         for (title, files) in read.0 {
             items += files
             if let title, named > 1 || !marks.isEmpty, let first = files.first { marks.start(at: first.id.uuidString, title: title, in: order) }
         }
+        books = read.2
         return read.1
+    }
+
+    /// Remplace chaque livre audio par ses chapitres. Plusieurs livres deviennent des blocs.
+    func split() {
+        let blocks = books.count > 1 || !marks.isEmpty
+        for book in books {
+            guard let index = items.firstIndex(where: { $0.id == book.item }) else { continue }
+            let whole = items[index]
+            let parts = book.chapters.enumerated().map { i, chapter -> LocalAudio in
+                let end = i + 1 < book.chapters.count ? book.chapters[i + 1].start : whole.duration
+                // Le premier chapitre garde ce qui le précède.
+                let start = i == 0 ? 0 : chapter.start
+                return LocalAudio(title: chapter.title, url: whole.url, duration: end - start, clip: SoundClip(from: start, to: end))
+            }
+            let mark = marks.titles[whole.id.uuidString]
+            items.replaceSubrange(index...index, with: parts)
+            if let first = parts.first, blocks || mark != nil {
+                marks.start(at: first.id.uuidString, title: mark.flatMap { $0.isEmpty ? nil : $0 } ?? book.title, in: order)
+            }
+            if name.isEmpty { name = book.title }
+            if cover == nil, let picture = book.cover, PlatformImage(data: picture) != nil { cover = picture }
+        }
+        marks.normalise(order)
+        books = []
+    }
+
+    /// Ajoute à la fin les épisodes parus depuis la création du pack. Ils seront téléchargés à la création.
+    func append(_ episodes: [PodcastEpisode], from source: PackSource) {
+        feed = source.feed
+        for episode in episodes {
+            let item = LocalAudio(title: episode.title, url: episode.url, duration: episode.duration ?? 600, episode: episode.id)
+            items.append(item)
+            if let cut = source.cut { cuts[item.id.uuidString] = cut }
+        }
     }
 
     override var isEmpty: Bool { super.isEmpty && items.isEmpty }
@@ -396,6 +586,8 @@ final class FilesDraft: PackDraft {
         super.clear()
         items = []
         editing = nil
+        feed = nil
+        books = []
         missing = []
         keepsLooks = true
         original = PackExtras()
@@ -412,6 +604,7 @@ final class FilesDraft: PackDraft {
         original = pack.extras
         originalCover = pack.cover
         chained = pack.extras.chained
+        style = pack.extras.style ?? PackStyle()
         if let word = pack.prefix.word {
             prefix = word.isEmpty ? .number : PrefixChoice(rawValue: word) ?? .custom
             customWord = prefix == .custom ? word : ""
@@ -424,6 +617,8 @@ final class FilesDraft: PackDraft {
                 return LocalAudio(title: story.title, url: story.audio, duration: durations[index], look: story.look)
             }
             items += files
+            for (file, story) in zip(files, section.stories) { style.own[file.id.uuidString] = story.colors }
+            if let title = section.title { style.own[Self.blockKey(title)] = section.colors }
             if let title = section.title, section.look != nil || section.question != nil {
                 originalBlocks[title] = PackBlock(title: title, count: 0, look: section.look, question: section.question)
             }

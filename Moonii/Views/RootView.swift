@@ -37,6 +37,7 @@ struct RootView: View {
         .background(WindowButtons())
         .ignoresSafeArea()
         .task { await Updater.shared.checkAtLaunch() }
+        .task { await UsbMonitor.shared.watch(model) }
         #else
         .background { Palette.ground.ignoresSafeArea() }
         .task { await model.watchBoxes() }
@@ -239,6 +240,9 @@ struct Sidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             section("Boîtes branchées") {
+                #if canImport(AppKit)
+                if let trouble = UsbMonitor.shared.trouble { troubled(trouble) }
+                #endif
                 if model.boxes.isEmpty {
                     row("Aucune pour l'instant", "cable.connector.slash", .welcome)
                 }
@@ -292,6 +296,26 @@ struct Sidebar: View {
         .frame(maxHeight: .infinity)
         .glassEffect(.regular.tint(Color.white.opacity(0.9)), in: .rect(cornerRadius: 20))
     }
+
+    #if canImport(AppKit)
+    /// Boîte vue en USB, mais que macOS n'arrive pas à ouvrir.
+    private func troubled(_ trouble: UsbMonitor.Trouble) -> some View {
+        Button { model.notice = Notice(title: trouble.title, text: trouble.text) } label: {
+            HStack(spacing: 10) {
+                Glyph(name: trouble.box == .flam ? "flam" : "lunii", size: 30).foregroundStyle(Palette.danger)
+                Text(trouble.short).fontWeight(.semibold).lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.danger)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: Metrics.sidebar)
+            .background(Palette.dangerSoft, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Que faire ?")
+    }
+    #endif
 
     /// Travaux en cours et en attente.
     private func active(_ queue: TransferQueue) -> Int? {
@@ -384,6 +408,17 @@ struct WelcomeView: View {
                     .font(.ui(15)).foregroundStyle(Palette.muted)
             }
             .multilineTextAlignment(.center)
+            #if canImport(AppKit)
+            if let trouble = UsbMonitor.shared.trouble {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(trouble.title, systemImage: "exclamationmark.triangle.fill").font(.ui(15, .bold)).foregroundStyle(Palette.danger)
+                    Text(trouble.text).fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.dangerSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            #endif
             (slim ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))) {
                 #if canImport(AppKit)
                 Button("Préparer un pack en attendant") { model.route = .podcast }.buttonStyle(LampButton())

@@ -11,11 +11,12 @@ struct CreationPanel<Extra: View>: View {
     let unit: String
     let duration: TimeInterval
     let firstTitle: String
-    /// Image d'origine de la première histoire, quand elle est gardée.
-    var firstImage: URL?
     let start: () -> Void
     @ViewBuilder let extra: Extra
-    @State private var preview: PlatformImage?
+    /// Rang de l'écran affiché dans l'aperçu.
+    @State private var shown = 0
+    @State private var naming = false
+    @State private var styleName = ""
 
     private var startLabel: String {
         switch draft.resolved(model.connected) {
@@ -25,26 +26,22 @@ struct CreationPanel<Extra: View>: View {
         }
     }
     private var bytes: Int { Int(duration * model.quality.bytesPerSecond) }
-    private struct PreviewKey: Equatable { let title, name: String; let menu: MenuDisplay; let count: Int; let cover: Data?; let image: URL? }
 
     var body: some View {
         VStack(spacing: 14) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Aperçu sur la boîte").fontWeight(.semibold)
-                    Group {
-                        if let preview { Image(platform: preview).resizable() } else { Color.black }
-                    }
-                    .frame(width: 200, height: 150)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .frame(maxWidth: .infinity)
-                    .accessibilityLabel("Écran de la boîte : \(firstTitle)")
+                    preview
                     Picker("Menu", selection: $draft.menu) {
                         Text("Titre écrit").tag(MenuDisplay.title)
                         Text("Numéro").tag(MenuDisplay.number)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    look
+                    Divider()
+                    sound
+                    Divider()
                     HStack {
                         Picker("Voix", selection: $draft.voice) {
                             ForEach(Voices.shared.names, id: \.self) { Text($0).tag(Optional($0)) }
@@ -134,13 +131,94 @@ struct CreationPanel<Extra: View>: View {
         }
         .frame(width: slim ? nil : Machine.isTouch ? 340 : 330)
         .frame(maxWidth: slim ? .infinity : nil)
-        .task(id: PreviewKey(title: firstTitle, name: draft.name, menu: draft.menu, count: count, cover: draft.cover, image: firstImage)) {
-            if let firstImage, let data = try? Data(contentsOf: firstImage), let image = PlatformImage(data: data) { preview = image; return }
-            let media = SystemMedia()
-            let data = draft.menu == .title ? try? media.titleScreen(firstTitle)
-                : try? media.numberScreen(cover: draft.cover, title: draft.name, label: "1/\(max(1, count))")
-            preview = data.flatMap(PlatformImage.init(data:))
+    }
+
+    /// Écran affiché, avec des flèches pour parcourir le menu.
+    private var preview: some View {
+        let screens = draft.screens, index = min(shown, max(0, screens.count - 1))
+        let screen = screens.isEmpty ? MenuScreen(id: "", title: firstTitle, label: "1/1", image: nil) : screens[index]
+        return VStack(spacing: 8) {
+            HStack {
+                Text("Aperçu sur la boîte").fontWeight(.semibold)
+                Spacer()
+                if screens.count > 1 { Text("\(index + 1) sur \(screens.count)").foregroundStyle(Palette.muted).monospacedDigit() }
+            }
+            HStack(spacing: 8) {
+                if screens.count > 1 {
+                    RoundIcon(symbol: "chevron.left", label: "Écran précédent") { shown = max(0, index - 1) }.disabled(index == 0)
+                }
+                ScreenPreview(draft: draft, screen: screen, width: 200)
+                if screens.count > 1 {
+                    RoundIcon(symbol: "chevron.right", label: "Écran suivant") { shown = index + 1 }.disabled(index + 1 >= screens.count)
+                }
+            }
+            .frame(maxWidth: .infinity)
         }
+    }
+
+    /// Volume et coupes.
+    @ViewBuilder
+    private var sound: some View {
+        Toggle("Même volume pour toutes les histoires", isOn: $draft.levels).checkbox()
+            .help("Mesure chaque son, annonces comprises, et corrige ceux qui sont trop faibles ou trop forts.")
+        Button { draft.trimming = Trimming(line: nil) } label: { Label("Couper le début et la fin…", systemImage: "scissors") }
+            .buttonStyle(SoftButton())
+            .disabled(count == 0)
+        if !draft.cut.isEmpty { Text("Toutes les histoires : " + CutText.of(draft.cut) + ".").font(.ui(12)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true) }
+        let own = draft.cuts.keys.filter { draft.kept[$0] != nil }.count
+        if own > 0 { Text(counted(own, "histoire") + " avec \(own > 1 ? "leur" : "sa") propre coupe.").font(.ui(12)).foregroundStyle(Palette.muted) }
+    }
+
+    /// Styles gardés sous un nom.
+    private var styles: some View {
+        HStack {
+            Text("Style")
+            Spacer()
+            Menu(Looks.shared.current(draft.style)?.name ?? "Personnalisé") {
+                ForEach(Looks.ready) { look in Button(look.name) { draft.apply(look) } }
+                if !Looks.shared.list.isEmpty {
+                    Divider()
+                    ForEach(Looks.shared.list) { look in Button(look.name) { draft.apply(look) } }
+                }
+                Divider()
+                Button("Enregistrer ce style…") { styleName = ""; naming = true }
+                if !Looks.shared.list.isEmpty {
+                    Menu("Supprimer") { ForEach(Looks.shared.list) { look in Button(look.name) { Looks.shared.remove(look) } } }
+                }
+            }
+            .fixedSize()
+        }
+        .alert("Enregistrer ce style", isPresented: $naming) {
+            TextField("Par exemple Histoires du soir", text: $styleName)
+            Button("Enregistrer") { Looks.shared.save(styleName, from: draft.style) }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text(draft.style.own.isEmpty ? "La police et les couleurs seront gardées sous ce nom." : "La police sera gardée, et de nouvelles couleurs seront tirées au hasard pour chaque titre.")
+        }
+    }
+
+    /// Police et couleurs des titres.
+    @ViewBuilder
+    private var look: some View {
+        styles
+        Picker("Police", selection: $draft.style.font) {
+            ForEach(TitleFonts.all, id: \.name) { Text($0.label).tag($0.name) }
+        }
+        .titled("Police")
+        HStack(spacing: 14) {
+            ColorPicker("Texte", selection: Color.stored($draft.style.colors.text), supportsOpacity: false)
+            ColorPicker("Fond", selection: Color.stored($draft.style.colors.back), supportsOpacity: false)
+        }
+        if draft.style.colors.contrast < 3 { Text("Ces deux couleurs sont trop proches pour être lisibles.").foregroundStyle(Palette.danger) }
+        FlowLayout {
+            Button { draft.shuffleColors() } label: { Label("Couleurs au hasard", systemImage: "dice") }
+                .buttonStyle(SoftButton())
+                .disabled(count == 0)
+                .help("Propose des couleurs différentes pour chaque titre. Cliquez encore pour une autre proposition.")
+            if !draft.style.own.isEmpty { Button("Retirer") { draft.style.own = [:] }.buttonStyle(SoftButton()).help("Tous les titres reprennent les couleurs du pack") }
+        }
+        Text("La palette d'une ligne change ses couleurs. Elles sont envoyées à la Flam. La Lunii reçoit des niveaux de gris.")
+            .font(.ui(12)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
@@ -215,7 +293,7 @@ struct BlockHeader: View {
         Image(systemName: "folder.fill").font(.ui(12)).foregroundStyle(Palette.ink)
             .frame(width: Metrics.icon, height: Metrics.icon)
             .background(Palette.lamp, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        TextField("Nom du bloc", text: Binding(get: { draft.marks.titles[mark] ?? "" }, set: { draft.marks.rename(mark, $0) }))
+        TextField("Nom du bloc", text: Binding(get: { draft.marks.titles[mark] ?? "" }, set: { draft.rename(mark, $0) }))
             .fontWeight(.semibold)
             .modifier(FieldStyle())
     }
@@ -223,6 +301,7 @@ struct BlockHeader: View {
     @ViewBuilder
     private var actions: some View {
         Text(count == 0 ? "vide, ignoré" : counted(count, "fichier")).fixedSize().foregroundStyle(Palette.muted).monospacedDigit()
+        ColorButton(draft: draft, key: PackDraft.blockKey(title), title: title).disabled(count == 0)
         AnnounceButton(draft: draft, key: PackDraft.blockKey(title), title: title)
         if let shift {
             RoundIcon(symbol: "arrow.up", label: "Monter le bloc", fill: .white) { shift(-1) }
@@ -344,13 +423,15 @@ struct ListenButton: View {
     /// Cherché au clic seulement.
     let url: () -> URL
     let length: TimeInterval?
+    /// Partie à écouter : chapitre et coupes.
+    var clip: SoundClip?
     private var player: AudioPlayer { AudioPlayer.shared }
 
     var body: some View {
         let mine = player.current == id, playing = mine && player.playing
         RoundIcon(symbol: playing ? "pause.fill" : "play.fill", label: playing ? "Pause" : "Écouter",
                   fill: mine ? Palette.lamp : Palette.soft) {
-            player.toggle(id, title: title, url: url(), length: length)
+            player.toggle(id, title: title, url: url(), length: length, clip: clip)
         }
     }
 }
@@ -467,12 +548,14 @@ struct PodcastView: View {
         }
         .modifier(ListenScope(ids: draft.order))
         .modifier(DraftKeeper(draft: draft, state: draft.state))
+        .sheet(item: $draft.coloring) { ColorSheet(draft: draft, key: $0.id, title: $0.title).environment(model) }
+        .sheet(item: $draft.trimming) { TrimSheet(draft: draft, line: $0.line) }
     }
 
     private func start() {
         let plan = draft.plan()
-        model.create(draft, source: .podcast(draft.selection.map { $0.titled(plan.titles[$0.id] ?? $0.title, announcement: draft.announcement($0.id)) }), blocks: plan.blocks,
-                     extras: PackExtras(chained: draft.chained, announcement: draft.announcement(PackDraft.packKey)),
+        model.create(draft, source: .podcast(draft.selection.map { $0.titled(plan.titles[$0.id] ?? $0.title, announcement: draft.announcement($0.id), clip: draft.clip($0.id)) }), blocks: plan.blocks,
+                     extras: PackExtras(chained: draft.chained, announcement: draft.announcement(PackDraft.packKey), style: draft.builtStyle),
                      duration: draft.duration)
     }
 
@@ -596,12 +679,6 @@ struct PodcastView: View {
         }
     }
 
-    /// Le fichier déjà téléchargé s'il existe, sinon l'écoute se fait en direct.
-    private func listenURL(_ episode: PodcastEpisode) -> URL {
-        let file = Storage.episodeFile(episode.url)
-        return FileManager.default.fileExists(atPath: file.path) ? file : episode.url
-    }
-
     private func line(_ number: Int, _ episode: PodcastEpisode, _ title: String) -> some View {
         HStack(spacing: 10) {
             Toggle(isOn: Binding(get: { draft.chosen.contains(episode.id) },
@@ -628,9 +705,19 @@ struct PodcastView: View {
                 .contentShape(Rectangle())
             }
             .checkbox()
+            if !slim { ColorButton(draft: draft, key: episode.id, title: title).disabled(!draft.chosen.contains(episode.id)) }
             AnnounceButton(draft: draft, key: episode.id, title: title)
-            ListenButton(id: episode.id, title: title, url: { listenURL(episode) }, length: episode.duration)
-            if slim { MoreMenu { StartBlockButton(draft: draft, id: episode.id) } } else { StartBlockButton(draft: draft, id: episode.id) }
+            ListenButton(id: episode.id, title: title, url: { PodcastDraft.listenURL(episode.url) }, length: episode.duration, clip: draft.clip(episode.id))
+            if slim {
+                MoreMenu {
+                    ColorButton(draft: draft, key: episode.id, title: title).disabled(!draft.chosen.contains(episode.id))
+                    CutButton(draft: draft, id: episode.id).disabled(!draft.chosen.contains(episode.id))
+                    StartBlockButton(draft: draft, id: episode.id)
+                }
+            } else {
+                CutButton(draft: draft, id: episode.id).disabled(!draft.chosen.contains(episode.id))
+                StartBlockButton(draft: draft, id: episode.id)
+            }
         }
         .padding(.horizontal, slim ? 6 : 12)
         .frame(height: slim ? 70 : Metrics.line)
@@ -676,11 +763,13 @@ struct FilesView: View {
             } panel: {
                 CreationPanel(draft: draft, count: draft.items.count, unit: "histoire", duration: draft.duration,
                               firstTitle: draft.items.first.flatMap { draft.plan().titles[$0.id.uuidString] } ?? "Titre de l'histoire",
-                              firstImage: draft.result().items.first?.look?.image, start: start) { options }
+                              start: start) { options }
             }
         }
         .modifier(ListenScope(ids: draft.order))
         .modifier(DraftKeeper(draft: draft, state: draft.state))
+        .sheet(item: $draft.coloring) { ColorSheet(draft: draft, key: $0.id, title: $0.title).environment(model) }
+        .sheet(item: $draft.trimming) { TrimSheet(draft: draft, line: $0.line) }
     }
 
     private func start() {
@@ -703,6 +792,11 @@ struct FilesView: View {
             let refused = await draft.add(urls)
             if !refused.isEmpty {
                 model.notice = Notice(title: "Fichiers ignorés", text: "\(Machine.system) ne sait pas lire : " + refused.prefix(8).joined(separator: ", "))
+            } else if let book = draft.books.first {
+                let count = draft.books.reduce(0) { $0 + $1.chapters.count }, several = draft.books.count > 1
+                model.notice = Notice(title: several ? "\(draft.books.count) livres audio, \(count) chapitres" : "« \(book.title) » contient \(count) chapitres",
+                                      text: several ? "Chaque chapitre peut devenir une histoire, dans un bloc par livre." : "Chaque chapitre peut devenir une histoire du pack.",
+                                      action: ("Découper en chapitres", { draft.split() }), dismiss: "Garder en entier", destructive: false)
             }
         }
     }
@@ -780,7 +874,7 @@ struct FilesView: View {
                     }
                     HStack(spacing: 8) {
                         handle(id)
-                        Text(Format.duration(item.duration)).foregroundStyle(Palette.muted).monospacedDigit().lineLimit(1)
+                        Text(Format.duration(draft.kept(id, item.duration))).foregroundStyle(Palette.muted).monospacedDigit().lineLimit(1)
                         Spacer(minLength: 0)
                         sound(item, title)
                         MoreMenu { moves(id) }
@@ -792,7 +886,7 @@ struct FilesView: View {
                     mark(id, title)
                     handle(id)
                     naming(entry, label)
-                    Text(Format.duration(item.duration)).foregroundStyle(Palette.muted).monospacedDigit().lineLimit(1).frame(width: 72, alignment: .trailing)
+                    Text(Format.duration(draft.kept(id, item.duration))).foregroundStyle(Palette.muted).monospacedDigit().lineLimit(1).frame(width: 72, alignment: .trailing)
                     sound(item, title)
                 }
                 .modifier(HoverActions { moves(id) })
@@ -813,15 +907,20 @@ struct FilesView: View {
     private func naming(_ entry: Binding<LocalAudio>, _ label: String?) -> some View {
         if let label { Text(label).foregroundStyle(Palette.muted).monospacedDigit().fixedSize() }
         TextField("Titre", text: entry.title).modifier(FieldStyle())
+        if entry.wrappedValue.isRemote {
+            Image(systemName: "arrow.down.circle.fill").foregroundStyle(Palette.ground).help("Nouvel épisode, téléchargé à la création").accessibilityLabel("Nouvel épisode")
+        }
     }
     @ViewBuilder
     private func sound(_ item: LocalAudio, _ title: String) -> some View {
         let id = item.id.uuidString
-        ListenButton(id: id, title: title, url: { item.url }, length: item.duration)
+        ListenButton(id: id, title: title, url: { PodcastDraft.listenURL(item.url) }, length: item.duration, clip: draft.clip(id, chapter: item.clip))
+        ColorButton(draft: draft, key: id, title: title)
         AnnounceButton(draft: draft, key: id, title: title)
     }
     @ViewBuilder
     private func moves(_ id: String) -> some View {
+        CutButton(draft: draft, id: id)
         StartBlockButton(draft: draft, id: id)
         RoundIcon(symbol: "arrow.up", label: "Monter") { draft.edit { marks, order in marks.shift(id, by: -1, in: &order) } }
         RoundIcon(symbol: "arrow.down", label: "Descendre") { draft.edit { marks, order in marks.shift(id, by: 1, in: &order) } }

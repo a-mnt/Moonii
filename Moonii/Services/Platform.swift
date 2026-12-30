@@ -60,6 +60,37 @@ extension Machine {
     static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
 }
 
+extension Color {
+    /// Couleur en 0xRRVVBB, pour l'enregistrer dans un pack.
+    var hex: UInt32 {
+        var parts: [CGFloat] = [1, 1, 1]
+        #if canImport(AppKit)
+        if let color = NSColor(self).usingColorSpace(.sRGB) { parts = [color.redComponent, color.greenComponent, color.blueComponent] }
+        #else
+        var alpha: CGFloat = 1
+        var red: CGFloat = 1, green: CGFloat = 1, blue: CGFloat = 1
+        if UIColor(self).getRed(&red, green: &green, blue: &blue, alpha: &alpha) { parts = [red, green, blue] }
+        #endif
+        return parts.reduce(0) { $0 << 8 | UInt32((min(1, max(0, $1)) * 255).rounded()) }
+    }
+}
+
+/// Polices proposées pour les titres : présentes sur Mac, iPhone et iPad, et lisibles sur un petit écran.
+@MainActor
+enum TitleFonts {
+    static let all: [(label: String, name: String)] = [
+        ("Arial", TitleStyle.arial), ("Arial arrondi", "ArialRoundedMTBold"), ("Avenir", "AvenirNext-Heavy"), ("Futura", "Futura-Bold"),
+        ("Craie", "Chalkduster"), ("Cahier", "ChalkboardSE-Bold"), ("Feutre", "MarkerFelt-Wide"), ("Post-it", "Noteworthy-Bold"),
+        ("Machine à écrire", "AmericanTypewriter-Bold"), ("Conte", "Georgia-Bold"), ("Gravure", "Copperplate-Bold"), ("Plume", "SnellRoundhand-Black"),
+    ].filter { font in
+        #if canImport(AppKit)
+        NSFont(name: font.name, size: 12) != nil
+        #else
+        UIFont(name: font.name, size: 12) != nil
+        #endif
+    }
+}
+
 @MainActor
 enum Clipboard {
     static func copy(_ text: String) {

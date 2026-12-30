@@ -80,7 +80,7 @@ public enum BoxTest {
         }
         public var advice: [String] {
             let cable = ["Essayez un autre câble, court, dont vous savez qu'il transmet des données.",
-                         "Branchez la boîte directement, sans hub, sur une autre prise. Si vous passez par un adaptateur, changez-le.",
+                         "Changez de prise, sans adaptateur. Si la boîte est branchée directement, essayez à travers un hub USB 2.0, et inversement.",
                          "Chargez complètement la boîte."]
             switch verdict {
             case .good: return ["Vous pouvez copier des histoires normalement."]

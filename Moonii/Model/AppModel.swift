@@ -656,7 +656,28 @@ final class AppModel {
     }
 
     /// Rouvre un pack dans la page « Depuis mes MP3 », après confirmation si quelque chose serait perdu.
-    func edit(_ pack: PackInfo) {
+    /// Cherche les épisodes parus depuis la création du pack, et l'ouvre avec eux.
+    func update(_ pack: PackInfo) {
+        guard !openingPack, let source = Follows.shared.source(pack.story) else { return }
+        openingPack = true
+        Task {
+            do {
+                let podcast = try await PodcastFeed.load(source.feed.absoluteString)
+                openingPack = false
+                let fresh = source.fresh(in: podcast.episodes)
+                guard !fresh.isEmpty else {
+                    notice = Notice(title: "« \(title(pack)) » est à jour", text: "Aucun épisode n'est paru après le dernier de ce pack.")
+                    return
+                }
+                edit(pack, adding: fresh, from: source)
+            } catch {
+                openingPack = false
+                notice = Notice(title: "Les nouveaux épisodes n'ont pas pu être cherchés", text: error.localizedDescription)
+            }
+        }
+    }
+
+    func edit(_ pack: PackInfo, adding episodes: [PodcastEpisode] = [], from source: PackSource? = nil) {
         guard !openingPack else { return }
         openingPack = true
         let folder = Storage.editing.appendingPathComponent(UUID().uuidString)
@@ -665,11 +686,11 @@ final class AppModel {
                 let contents = try PackContents.open(pack.id, into: folder, media: SystemMedia())
                 return (contents, try contents.sections.flatMap(\.stories).map { try SystemMedia.duration($0.audio) })
             }
-            DispatchQueue.main.async { MainActor.assumeIsolated { self.opened(pack, result) } }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.opened(pack, result, episodes, source) } }
         }
     }
 
-    private func opened(_ pack: PackInfo, _ result: Result<(PackContents, [TimeInterval]), Error>) {
+    private func opened(_ pack: PackInfo, _ result: Result<(PackContents, [TimeInterval]), Error>, _ episodes: [PodcastEpisode], _ source: PackSource?) {
         openingPack = false
         switch result {
         case .failure(let error):
@@ -677,7 +698,11 @@ final class AppModel {
         case .success(let (contents, durations)):
             func show() {
                 files.open(contents, durations: durations)
+                if let source { files.append(episodes, from: source) }
                 route = .mp3
+                guard !episodes.isEmpty else { return }
+                notice = Notice(title: episodes.count == 1 ? "Un nouvel épisode est ajouté" : "\(episodes.count) nouveaux épisodes sont ajoutés",
+                                text: "Ils sont à la fin de la liste. Retirez ceux que vous ne voulez pas, puis créez le pack : il remplacera l'ancien. Les histoires déjà prêtes sont reprises telles quelles.")
             }
             var warnings: [String] = []
             if !files.isEmpty { warnings.append("Le contenu actuel de la page « Depuis mes MP3 » sera remplacé.") }
@@ -732,7 +757,9 @@ final class AppModel {
                                   expectedBytes: Int(duration * quality.bytesPerSecond), expectedDuration: duration, replacing: replacing, sendTo: sendTo)
             // La création emporte la page avec elle : elle peut se vider pour le pack suivant.
             job.draft = String(data: draft.snapshot, encoding: .utf8)
-            job.feed = (draft as? PodcastDraft)?.podcast?.feed
+            job.feed = (draft as? PodcastDraft)?.podcast?.feed ?? (draft as? FilesDraft)?.feed
+            job.levels = draft.levels
+            job.cut = draft.cut.isEmpty ? nil : draft.cut
             job.folder = draft.folder
             creations.add(job)
             draft.clear()
@@ -806,7 +833,21 @@ final class AppModel {
     /// Après une création : range le pack dans le dossier choisi et retient ses épisodes.
     func filed(_ job: TransferJob, _ pack: URL) {
         if let folder = job.folder, folders.contains(where: { $0.id == folder }) { move([pack.lastPathComponent], to: folder) }
-        if let feed = job.feed, case .podcast(let episodes) = job.source { Follows.shared.markPacked(episodes.map(\.id), feed: feed) }
+        guard let feed = job.feed else { return }
+        let story = PackBuilder.storyID(title: job.title)
+        switch job.source {
+        case .podcast(let episodes):
+            Follows.shared.markPacked(episodes.map(\.id), feed: feed)
+            Follows.shared.remember(story, PackSource(feed: feed, ids: episodes.map(\.id), cut: job.cut))
+        case .files(let items):
+            let added = items.compactMap(\.episode)
+            guard !added.isEmpty else { return }
+            Follows.shared.markPacked(added, feed: feed)
+            var source = Follows.shared.source(story) ?? PackSource(feed: feed, ids: [])
+            source.add(added)
+            Follows.shared.remember(story, source)
+        default: break
+        }
     }
 
     /// Un pack prévu pour une boîte rejoint la file des transferts dès qu'il est créé.

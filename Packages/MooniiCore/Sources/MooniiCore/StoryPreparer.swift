@@ -196,7 +196,7 @@ public enum StoryPreparer {
 
             for image in story.images {
                 let data = try asset(image.asset)
-                let bmp = DeviceImage.isReadyBMP(data) ? data : DeviceImage.bmpRLE4(try media.image(data, .screen))
+                let bmp = DeviceImage.isReadyBMP(data) ? data : DeviceImage.bmpRLE4(try media.image(data, .screen), color: device is FlamDevice)
                 try add("rf/000/" + image.short, lunii("image", bmp), "Images")
                 advance()
             }
